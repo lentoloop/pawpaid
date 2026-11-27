@@ -28,3 +28,11 @@
 @media (max-width:600px) {
   .compact-chrome .ticket-head h2 { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 }
+
+.claim-actions:empty { display: none; }
+.claim-actions dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.claim-actions .table-wrap { overflow-x: auto; }
+.claim-actions table { width: 100%; border-collapse: collapse; }
+.claim-actions table caption { text-align: left; padding-block: var(--space-2); }
+.claim-actions :is(th, td) { padding: var(--space-2); border-bottom: 1px solid var(--line); text-align: right; }
+.claim-actions th:first-child { text-align: left; }

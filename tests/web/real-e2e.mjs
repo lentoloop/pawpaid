@@ -9,19 +9,35 @@ import { randomUUID } from 'node:crypto';
 
 const root = new URL('../../', import.meta.url);
 const shots = process.env.PAWPAID_SHOTS_DIR || '/tmp/pp-uifix-shots';
-let host, browser, server, base;
+let host, browser, server, base, heldId;
 const diagnostics = [];
 function check(actual, expected, message) {
   try { assert.deepEqual(actual, expected, message); }
   catch (error) { diagnostics.push(error.message); }
 }
-beforeEach(async () => {
+beforeEach(async ({ name }) => {
   assert.match(process.env.TEST_DATABASE_URL || '', /^postgres(?:ql)?:\/\/[^/]*127\.0\.0\.1:/, 'throwaway loopback Postgres required');
-  host = spawn(process.env.UI_E2E_HOST || new URL('target/debug/examples/ui_e2e', root).pathname, [], { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
+  heldId = undefined;
+  const hold = name.startsWith("real Postgres UI: hold");
+  const env = {
+    ...process.env,
+    JUDGE_CLAIMANT_USERNAME: 'judge-claimant',
+    JUDGE_FINANCE_USERNAME: 'judge-finance',
+    ...(hold ? { UI_E2E_SEED_HOLD: '1' } : {}),
+  };
+  host = spawn(process.env.UI_E2E_HOST || new URL('target/debug/examples/ui_e2e', root).pathname, [], {
+    env, stdio: ['ignore', 'pipe', 'inherit'],
+  });
   const address = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Rust host startup timed out')), 20000);
     host.once('exit', code => { clearTimeout(timer); reject(new Error(`Rust host exited ${code}`)); });
-    host.stdout.on('data', data => { const match = String(data).match(/UI_E2E_ADDR=(127\.0\.0\.1:\d+)/); if (match) { clearTimeout(timer); resolve(match[1]); } });
+    let output = '';
+    host.stdout.on('data', data => {
+      output += String(data);
+      heldId = output.match(/UI_E2E_HOLD=([0-9a-f-]+)\n/)?.[1];
+      const match = output.match(/UI_E2E_ADDR=(127\.0\.0\.1:\d+)\n/);
+      if (match) { clearTimeout(timer); resolve(match[1]); }
+    });
   });
   // Serve only the production build. All API traffic goes unchanged to the real Rust host.
   server = createServer(async (req, res) => {
@@ -41,12 +57,19 @@ beforeEach(async () => {
       res.end(content);
     } catch (error) { res.writeHead(500); res.end(String(error)); }
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise(resolve => server.listen(Number(process.env.UI_E2E_WEB_PORT || 0), '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/opt/google/chrome/chrome', args: ['--no-sandbox'] });
   await mkdir(shots, { recursive: true });
 });
-afterEach(async () => { await browser?.close(); server?.closeAllConnections(); await new Promise(resolve => server ? server.close(resolve) : resolve()); host?.kill(); });
+afterEach(async () => {
+  await browser?.close();
+  server?.closeAllConnections();
+  await new Promise(resolve => server ? server.close(resolve) : resolve());
+  if (host && host.exitCode === null && host.signalCode === null) {
+    await new Promise(resolve => { host.once('exit', resolve); host.kill(); });
+  }
+});
 
 for (const locale of ['en', 'zh-Hant']) test(`real Postgres UI: ${locale} manual invoice through Paid`, async () => {
   const context = await browser.newContext({ locale: locale === 'en' ? 'en-US' : 'zh-TW', viewport: {width:1280,height:960} });
@@ -68,7 +91,7 @@ for (const locale of ['en', 'zh-Hant']) test(`real Postgres UI: ${locale} manual
   };
   const paid = locale === 'en' ? 'Payment is confirmed paid.' : '已確認付款完成。';
   async function login(role) {
-    await page.locator('select').selectOption(`judge-${role}`);
+    await page.locator('#account').fill(`judge-${role}`);
     await page.locator('input[type=password]').click(); await page.locator('input[type=password]').pressSequentially(`ui-e2e-${role}`);
     await page.locator('input[type=password]').press('Tab');
     await page.locator('button[type=submit]').click();
@@ -139,4 +162,154 @@ for (const locale of ['en', 'zh-Hant']) test(`real Postgres UI: ${locale} manual
     check(errors,[],'no browser errors');
     assert.deepEqual(diagnostics.slice(start),[]);
   } finally { await context.close(); }
+});
+
+async function signIn(role, ip) {
+  const context = await browser.newContext({
+    locale: 'en-US',
+    extraHTTPHeaders: { 'X-Real-IP': ip },
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(4500);
+  await page.goto(base);
+  await page.locator('#account').fill(`judge-${role}`);
+  await page.getByLabel('Password').fill(`ui-e2e-${role}`);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.locator('button[data-budget]').first().waitFor();
+  const token = await page.evaluate(role => sessionStorage.getItem(role), role);
+  assert.ok(token);
+  return { page, token };
+}
+
+async function api(token, url, body) {
+  const response = await fetch(`${base}/api${url}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  assert.ok(response.ok, `${url} returned HTTP ${response.status}`);
+  return response.json();
+}
+
+async function submitInvoice(token) {
+  const { claimant_id, event_id } = await api(token, '/config');
+  const { budget_lines: [budget] } = await api(token, `/events/${event_id}/budget-lines`);
+  const merchant = `Synthetic clinic ${randomUUID()}`;
+  const { claim: { id } } = await api(token, '/claims', {
+    claimant_id, event_id, budget_line_id: budget.id, receipt_text: merchant,
+  });
+  await api(token, `/claims/${id}/submit`, {
+    fields: { merchant, total_cents: 750, date: '2026-11-12', currency: 'USD', uncertain: [] },
+    items: [{ quantity: 1, unit_cents: 750 }],
+  });
+  return id;
+}
+
+test('real Postgres UI: applicant checks pending payout using an actual claimant session', async () => {
+  const claimant = await signIn('claimant', '127.0.0.2');
+  const finance = await signIn('finance', '127.0.0.3');
+  const id = await submitInvoice(claimant.token);
+  const { payees: [payee] } = await api(finance.token, '/payees');
+  await api(finance.token, `/claims/${id}/approve`, { payee_id: payee.id });
+  const payout = await api(finance.token, `/claims/${id}/payout`, {});
+  assert.equal(payout.claim.state, 'PayoutPending');
+
+  const page = claimant.page;
+  await page.goto(`${base}/04-claim-status.html?claim=${id}`);
+  const checkPayment = page.locator('button[data-original-label="Check payment status"]');
+  await checkPayment.waitFor();
+  const response = page.waitForResponse(response => response.url().includes(`/api/claims/${id}`));
+  await checkPayment.click();
+  const result = await response;
+  assert.deepEqual([result.request().method(), new URL(result.url()).pathname, result.status()],
+    ['GET', `/api/claims/${id}`, 200]);
+  assert.equal((await result.json()).payout, null);
+  await page.getByRole('heading', { name: /Payment is pending/ }).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('claimant')), claimant.token);
+});
+
+test('real Postgres UI: finance rejects an invoice and the applicant sees the reason', async () => {
+  const claimant = await signIn('claimant', '127.0.0.2');
+  const finance = await signIn('finance', '127.0.0.3');
+  const id = await submitInvoice(claimant.token);
+  const page = finance.page;
+  await page.goto(`${base}/06-finance-review.html?claim=${id}`);
+  const reason = page.getByLabel('Rejection reason');
+  await reason.waitFor();
+  await page.getByRole('button', { name: '繁中', exact: true }).click();
+  await page.getByLabel('拒絕理由').fill('Missing clinic signature');
+  await page.getByRole('button', { name: '拒絕申請', exact: true }).click();
+  await page.getByRole('heading', { name: '申請已拒絕' }).waitFor();
+  assert.equal(await page.locator('button[data-original-label="Approve claim"]').count(), 0);
+  await claimant.page.goto(`${base}/04-claim-status.html?claim=${id}`);
+  await claimant.page.getByRole('heading', { name: 'Claim rejected' }).waitFor();
+  await claimant.page.getByText('Missing clinic signature', { exact: true }).waitFor();
+});
+
+async function saveDisposition(page, claimId, action) {
+  await page.getByLabel('Disposition reason').fill('Finance verified the provider evidence');
+  await page.getByLabel('Disposition action').selectOption(action);
+  const [response] = await Promise.all([
+    page.waitForResponse(response =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === `/api/claims/${claimId}/disposition`),
+    page.getByRole('button', { name: 'Save disposition', exact: true }).click(),
+  ]);
+  assert.equal(response.status(), 200, 'disposition save succeeded');
+  await page.getByRole('table', { name: 'Disposition amounts', exact: true }).waitFor();
+}
+
+for (const [action, reservedChange, paidChange, status] of [
+  ['clear', 0, 0, 'PayoutPending'],
+  ['paid', -750, 750, 'Paid'],
+  ['release', -750, 0, 'PayoutFailed'],
+]) test(`real Postgres UI: hold disposition ${action} shows before and after amounts`, async () => {
+  assert.ok(heldId);
+  const finance = await signIn('finance', '127.0.0.2');
+  const { event_id } = await api(finance.token, '/config');
+  const { budget_lines: [before] } = await api(finance.token, `/events/${event_id}/budget-lines`);
+  const page = finance.page;
+  await page.goto(`${base}/07-payout-status.html?claim=${heldId}`);
+  await page.locator('[data-reconciliation]').waitFor();
+  const checkPayment = page.locator('button[data-original-label="Check payment status"]');
+  assert.equal(await checkPayment.isDisabled(), true);
+  await saveDisposition(page, heldId, action);
+
+  const amounts = page.getByRole('table', { name: 'Disposition amounts', exact: true });
+  const usd = cents => `USD ${(cents / 100).toFixed(2)}`;
+  const available = before.approved_cents - before.reserved_cents - before.paid_cents;
+  assert.deepEqual(await amounts.locator('tr').nth(1).locator('td').allTextContents(),
+    [usd(before.reserved_cents), usd(before.reserved_cents + reservedChange)]);
+  assert.deepEqual(await amounts.locator('tr').nth(2).locator('td').allTextContents(),
+    [usd(before.paid_cents), usd(before.paid_cents + paidChange)]);
+  assert.deepEqual(await amounts.locator('tr').nth(3).locator('td').allTextContents(),
+    [usd(available), usd(available - reservedChange - paidChange)]);
+  const saved = await api(finance.token, `/claims/${heldId}`);
+  assert.equal(saved.claim.state, status);
+  assert.equal(saved.payout.reconciliation.length, 1);
+  assert.equal(await page.locator('[data-reconciliation]').count(), 0);
+  await checkPayment.and(page.locator(':enabled')).waitFor();
+});
+
+test('real Postgres UI: hold warning and disabled payout check clear after a recorded disposition', async () => {
+  assert.ok(heldId);
+  const finance = await signIn('finance', '127.0.0.2');
+  const page = finance.page;
+  await page.goto(`${base}/07-payout-status.html?claim=${heldId}`);
+  await page.locator('[data-reconciliation]').waitFor();
+  const checkPayment = page.locator('button[data-original-label="Check payment status"]');
+  assert.equal(await checkPayment.isDisabled(), true);
+  await saveDisposition(page, heldId, 'clear');
+  const [response] = await Promise.all([
+    page.waitForResponse(response =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === `/api/claims/${heldId}`),
+    page.reload(),
+  ]);
+  assert.equal(response.status(), 200, 'claim reloaded after saving the disposition');
+  const reloaded = await response.json();
+  assert.equal(reloaded.payout.reconciliation.length, 1);
+  assert.equal(reloaded.reconciliation_required, false);
+  await checkPayment.and(page.locator(':enabled')).waitFor();
+  assert.equal(await page.locator('[data-reconciliation]').count(), 0);
 });

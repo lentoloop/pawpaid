@@ -63,6 +63,8 @@ impl Ledger {
             claim: self.claims.get(&id).ok_or_else(not_found)?.clone(),
             approval: self.approvals.get(&id).cloned(),
             payout: self.payouts.get(&id).cloned(),
+            reconciliation_required: frozen(self, id),
+            disposition_amounts: None,
         })
     }
     pub fn receipt(&self, id: ClaimId) -> Result<String, ApiError> {
@@ -115,6 +117,10 @@ pub enum Command {
         id: ClaimId,
         payee_id: PayeeId,
         now: i64,
+    },
+    Reject {
+        id: ClaimId,
+        request: RejectClaimRequest,
     },
     PreparePayout {
         payout_id: PayoutId,
@@ -440,6 +446,7 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                 amount_cents: Cents::ZERO,
                 revision: 1,
                 state: ClaimState::Draft,
+                rejection_reason: None,
             };
             ledger.claims.insert(id, claim);
             ledger.receipts.insert(id, request.receipt_text);
@@ -579,6 +586,36 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             ledger.approvals.insert(id, approval);
             let claim = ledger.claims.get_mut(&id).unwrap();
             claim.state = claim.state.transition(ClaimState::Approved)?;
+            Ok(Output::Claim(ledger.response(id)?))
+        }
+        Command::Reject { id, request } => {
+            let reason = request.reason.trim();
+            if reason.is_empty() || reason.chars().count() > 2000 {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidInput,
+                    "rejection reason must contain 1 to 2000 characters",
+                ));
+            }
+            let claim = ledger.claims.get_mut(&id).ok_or_else(not_found)?;
+            if claim.state == ClaimState::Rejected
+                && claim.rejection_reason.as_deref() == Some(reason)
+            {
+                return Ok(Output::Claim(ledger.response(id)?));
+            }
+            if claim.state != ClaimState::Submitted
+                || ledger.policy.contains_key(&format!("archived:{id}"))
+            {
+                return Err(transition_error());
+            }
+            let budget = ledger
+                .budgets
+                .get_mut(&claim.budget_line_id)
+                .ok_or_else(not_found)?;
+            budget.reserved_cents =
+                Cents::try_from(budget.reserved_cents.get() - claim.amount_cents.get())
+                    .map_err(|_| ApiError::new(ErrorCode::InvalidInput, "reservation underflow"))?;
+            claim.state = claim.state.transition(ClaimState::Rejected)?;
+            claim.rejection_reason = Some(reason.to_owned());
             Ok(Output::Claim(ledger.response(id)?))
         }
         Command::PreparePayout { payout_id, id, now } => {
@@ -821,7 +858,15 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                         "disposition ID reused",
                     ));
                 }
-                return Ok(Output::Claim(ledger.response(id)?));
+                let mut response = ledger.response(id)?;
+                response.disposition_amounts =
+                    Some(serde_json::from_value(old.clone()).map_err(|_| {
+                        ApiError::new(
+                            ErrorCode::StorageUnavailable,
+                            "disposition amounts unavailable",
+                        )
+                    })?);
+                return Ok(Output::Claim(response));
             }
             if !frozen(ledger, id) {
                 return Err(ApiError::new(
@@ -878,16 +923,22 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             let before = budget.clone();
             budget.reserved_cents = reserved;
             budget.paid_cents = paid;
+            let amounts = DispositionAmounts {
+                before,
+                after: budget.clone(),
+            };
             let count = ledger.payouts[&id].reconciliation.len() as i64;
             ledger.evidence.insert(key, serde_json::json!({"kind":"finance-disposition",
-                "facts":facts,"at":now,"reconciliation_count":count,"before":before,"after":budget}));
+                "facts":facts,"at":now,"reconciliation_count":count,"before":amounts.before,"after":amounts.after}));
             ledger.policy.insert(format!("disposed:{id}"), count);
             if let Some(state) = settlement {
                 let claim = ledger.claims.get_mut(&id).unwrap();
                 claim.state = claim.state.transition(state.claim_state())?;
                 ledger.payouts.get_mut(&id).unwrap().state = state;
             }
-            Ok(Output::Claim(ledger.response(id)?))
+            let mut response = ledger.response(id)?;
+            response.disposition_amounts = Some(amounts);
+            Ok(Output::Claim(response))
         }
         Command::NotSent(id) => {
             let payout = ledger.payouts.get_mut(&id).ok_or_else(not_found)?;

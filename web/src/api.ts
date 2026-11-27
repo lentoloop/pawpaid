@@ -23,6 +23,7 @@ const claimSchema = z.object({
     "Draft",
     "NeedsInfo",
     "Submitted",
+    "Rejected",
     "DuplicateBlocked",
     "OverBudget",
     "Approved",
@@ -31,6 +32,7 @@ const claimSchema = z.object({
     "PayoutFailed",
     "PayoutUnknown",
   ]),
+  rejection_reason: z.string().nullable().optional(),
 });
 const approvalSchema = z.object({
   id,
@@ -57,10 +59,20 @@ const payoutSchema = z.object({
     item_id: z.string().nullable(),
   })).default([]),
 });
+const budgetSchema = z.object({
+  id,
+  event_id: id,
+  category: z.string(),
+  approved_cents: cents,
+  reserved_cents: cents,
+  paid_cents: cents,
+});
 export const responseSchema = z.object({
   claim: claimSchema,
   approval: approvalSchema.nullable(),
   payout: payoutSchema.nullable(),
+  reconciliation_required: z.boolean().default(false),
+  disposition_amounts: z.object({ before: budgetSchema, after: budgetSchema }).optional(),
 });
 export type ClaimResponse = z.infer<typeof responseSchema>;
 export const configSchema = z.object({
@@ -70,16 +82,7 @@ export const configSchema = z.object({
   claimant_id: id,
 });
 export const budgetsSchema = z.object({
-  budget_lines: z.array(
-    z.object({
-      id,
-      event_id: id,
-      category: z.string(),
-      approved_cents: cents,
-      reserved_cents: cents,
-      paid_cents: cents,
-    }),
-  ),
+  budget_lines: z.array(budgetSchema),
 });
 export type Budgets = z.infer<typeof budgetsSchema>;
 export const payeesSchema = z.object({

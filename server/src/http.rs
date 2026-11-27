@@ -74,6 +74,7 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/api/claims/{id}/extract", post(extract))
         .route("/api/claims/{id}/submit", post(submit))
         .route("/api/claims/{id}/approve", post(approve))
+        .route("/api/claims/{id}/reject", post(reject_claim))
         .route("/api/claims/{id}/disposition", post(disposition))
         .route("/api/claims/{id}/payout", post(payout).get(query_payout))
         .route("/api/events/{id}/budget-lines", get(budgets))
@@ -168,6 +169,22 @@ async fn approve(
                 id: ClaimId(uuid(&path(id)?)?),
                 payee_id: request.payee_id,
                 now: chrono::Utc::now().timestamp(),
+            })
+            .await?,
+    ))
+}
+async fn reject_claim(
+    State(service): State<Arc<Service>>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    input: Result<Json<RejectClaimRequest>, JsonRejection>,
+) -> Result<Json<ClaimResponse>, HttpError> {
+    finance(&service, &headers)?;
+    Ok(Json(
+        service
+            .claim(Command::Reject {
+                id: ClaimId(uuid(&path(id)?)?),
+                request: json(input)?,
             })
             .await?,
     ))
@@ -345,6 +362,7 @@ async fn boundary(
         };
         if path.ends_with("/disposition")
             || path.ends_with("/approve")
+            || path.ends_with("/reject")
             || path.ends_with("/payout")
             || path.ends_with("/review")
             || path.ends_with("/claims") && path != "/api/claims"
@@ -420,6 +438,10 @@ async fn boundary(
         if object.contains_key("claim") {
             object.insert("approval".into(), serde_json::Value::Null);
             object.insert("payout".into(), serde_json::Value::Null);
+            object.insert(
+                "reconciliation_required".into(),
+                serde_json::Value::Bool(false),
+            );
         }
         if let Some(payees) = object.get_mut("payees").and_then(|v| v.as_array_mut()) {
             payees.retain(|p| p["claimant_id"] == serde_json::to_value(claimant.unwrap()).unwrap());

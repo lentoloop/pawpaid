@@ -120,6 +120,7 @@ pub enum ClaimState {
     Draft,
     NeedsInfo,
     Submitted,
+    Rejected,
     DuplicateBlocked,
     OverBudget,
     Approved,
@@ -145,6 +146,7 @@ pub const CLAIM_TRANSITIONS: &[(ClaimState, ClaimState)] = &[
     (ClaimState::NeedsInfo, ClaimState::DuplicateBlocked),
     (ClaimState::NeedsInfo, ClaimState::OverBudget),
     (ClaimState::Submitted, ClaimState::Approved),
+    (ClaimState::Submitted, ClaimState::Rejected),
     (ClaimState::Approved, ClaimState::PayoutPending),
     (ClaimState::PayoutPending, ClaimState::Paid),
     (ClaimState::PayoutPending, ClaimState::PayoutFailed),
@@ -203,6 +205,8 @@ pub struct Claim {
     pub amount_cents: Cents,
     pub revision: u32,
     pub state: ClaimState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection_reason: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -349,6 +353,11 @@ impl SubmitClaimRequest {
 pub struct ApproveClaimRequest {
     pub payee_id: PayeeId,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RejectClaimRequest {
+    pub reason: String,
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PayoutClaimRequest {}
@@ -358,6 +367,15 @@ pub struct ClaimResponse {
     pub claim: Claim,
     pub approval: Option<Approval>,
     pub payout: Option<Payout>,
+    #[serde(default)]
+    pub reconciliation_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition_amounts: Option<DispositionAmounts>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DispositionAmounts {
+    pub before: BudgetLine,
+    pub after: BudgetLine,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -480,6 +498,7 @@ pub fn schemas() -> Vec<(&'static str, String)> {
         ExtractClaimRequest,
         SubmitClaimRequest,
         ApproveClaimRequest,
+        RejectClaimRequest,
         PayoutClaimRequest,
         ClaimResponse,
         BudgetLinesResponse,

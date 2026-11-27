@@ -6,6 +6,7 @@
     "Draft",
     "NeedsInfo",
     "Submitted",
+    "Rejected",
     "DuplicateBlocked",
     "OverBudget",
     "Approved",

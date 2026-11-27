@@ -3815,5 +3815,125 @@ export const strings = [
     "screen": "all",
     "en": "No data",
     "zh-Hant": "無資料"
+  },
+  {
+    "key": "claims.reject",
+    "screen": "backoffice",
+    "en": "Reject claim",
+    "zh-Hant": "拒絕申請"
+  },
+  {
+    "key": "claims.rejected",
+    "screen": "backoffice",
+    "en": "Rejected",
+    "zh-Hant": "已拒絕"
+  },
+  {
+    "key": "claims.claim-rejected",
+    "screen": "backoffice",
+    "en": "Claim rejected",
+    "zh-Hant": "申請已拒絕"
+  },
+  {
+    "key": "claims.rejection-reason",
+    "screen": "backoffice",
+    "en": "Rejection reason",
+    "zh-Hant": "拒絕理由"
+  },
+  {
+    "key": "claims.check-saved-payout",
+    "screen": "backoffice",
+    "en": "Check saved payout status",
+    "zh-Hant": "查看已儲存的撥款狀態"
+  },
+  {
+    "key": "claims.resolve-hold",
+    "screen": "backoffice",
+    "en": "Resolve payout hold",
+    "zh-Hant": "處理撥款暫停"
+  },
+  {
+    "key": "claims.hold-warning",
+    "screen": "backoffice",
+    "en": "Resolve the payout hold before checking the provider or sending a payout.",
+    "zh-Hant": "請先處理撥款暫停，再向付款平台查詢或送出撥款。"
+  },
+  {
+    "key": "claims.disposition-action",
+    "screen": "backoffice",
+    "en": "Disposition action",
+    "zh-Hant": "處理方式"
+  },
+  {
+    "key": "claims.clear-hold",
+    "screen": "backoffice",
+    "en": "Clear hold without moving money",
+    "zh-Hant": "清除暫停，不移動款項"
+  },
+  {
+    "key": "claims.mark-paid",
+    "screen": "backoffice",
+    "en": "Mark as paid",
+    "zh-Hant": "標為已付"
+  },
+  {
+    "key": "claims.release-reservation",
+    "screen": "backoffice",
+    "en": "Release reservation and mark as failed",
+    "zh-Hant": "釋放預留款並標為失敗"
+  },
+  {
+    "key": "claims.disposition-reason",
+    "screen": "backoffice",
+    "en": "Disposition reason",
+    "zh-Hant": "處理理由"
+  },
+  {
+    "key": "claims.save-disposition",
+    "screen": "backoffice",
+    "en": "Save disposition",
+    "zh-Hant": "儲存處理結果"
+  },
+  {
+    "key": "claims.disposition-saved",
+    "screen": "backoffice",
+    "en": "Disposition saved",
+    "zh-Hant": "已儲存處理結果"
+  },
+  {
+    "key": "claims.disposition-estimate",
+    "screen": "backoffice",
+    "en": "Estimated disposition amounts",
+    "zh-Hant": "預估處理金額"
+  },
+  {
+    "key": "claims.disposition-amounts",
+    "screen": "backoffice",
+    "en": "Disposition amounts",
+    "zh-Hant": "實際處理金額"
+  },
+  {
+    "key": "claims.budget-amount",
+    "screen": "backoffice",
+    "en": "Budget amount",
+    "zh-Hant": "預算金額"
+  },
+  {
+    "key": "claims.before",
+    "screen": "backoffice",
+    "en": "Before",
+    "zh-Hant": "處理前"
+  },
+  {
+    "key": "claims.after",
+    "screen": "backoffice",
+    "en": "After",
+    "zh-Hant": "處理後"
+  },
+  {
+    "key": "claims.reason-too-long",
+    "screen": "backoffice",
+    "en": "Shorten the reason before saving.",
+    "zh-Hant": "請縮短理由後再儲存。"
   }
 ] as const;

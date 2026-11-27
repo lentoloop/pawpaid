@@ -50,6 +50,7 @@ async fn snapshot(service: &Service, id: ClaimId) -> Value {
 async fn accounting_snapshot(service: &Service, id: ClaimId) -> Value {
     let mut value = snapshot(service, id).await;
     value["claim"]["payout"]["reconciliation"] = json!([]);
+    value["claim"].as_object_mut().unwrap().remove("reconciliation_required");
     value
 }
 #[tokio::test]

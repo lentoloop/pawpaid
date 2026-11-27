@@ -2220,3 +2220,93 @@ async fn not_sent_persists_finance_reconciliation_without_releasing_or_retrying(
     assert_eq!(adapter.sends.load(Ordering::SeqCst), 1);
     assert_eq!(adapter.queries.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn finance_rejection_releases_only_its_reservation_and_is_terminal() {
+    let (service, paypal) = setup(MockPayoutFixture::Success).await;
+    let id = submitted(&service, "invoice to reject", 750, "Clinic A").await;
+    let other = submitted(&service, "separate invoice", 250, "Clinic B").await;
+    let service = Arc::new(service);
+    let app = router(service.clone());
+    let claimant = receipt_roots_server::http::claimant_token(&service.finance_token, CLAIMANT_ID);
+    let reject = |id: ClaimId, token: &str, reason: &str| {
+        app.clone().oneshot(
+            Request::post(format!("/api/claims/{id}/reject"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"reason": reason}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        reject(id, &claimant, "Missing clinic signature")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        reject(id, &service.finance_token, "  ")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(budget(&service).await.reserved_cents, cents(1000));
+
+    let responses = tokio::join!(
+        reject(id, &service.finance_token, " Missing clinic signature "),
+        reject(id, &service.finance_token, "Missing clinic signature")
+    );
+    for response in [responses.0.unwrap(), responses.1.unwrap()] {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["claim"]["state"], "Rejected");
+        assert_eq!(
+            saved["claim"]["rejection_reason"],
+            "Missing clinic signature"
+        );
+    }
+    assert_eq!(
+        reject(id, &service.finance_token, "Different reason")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let saved = service.claim(Command::Get(id)).await.unwrap();
+    assert!(saved.approval.is_none());
+    assert!(saved.payout.is_none());
+    assert_eq!(budget(&service).await.reserved_cents, cents(250));
+    assert_eq!(budget(&service).await.paid_cents, cents(0));
+    assert_eq!(
+        service
+            .claim(Command::Approve {
+                approval_id: ApprovalId::new(),
+                id,
+                payee_id: PAYEE_ID,
+                now: 100,
+            })
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidTransition
+    );
+    assert_eq!(
+        service.payout(id, 101).await.unwrap_err().code,
+        ErrorCode::ApprovalInvalid
+    );
+    assert_eq!(paypal.send_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        service
+            .claim(Command::Get(other))
+            .await
+            .unwrap()
+            .claim
+            .state,
+        ClaimState::Submitted
+    );
+}
