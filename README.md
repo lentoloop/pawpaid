@@ -25,7 +25,7 @@ The four demo animal photos are AI-generated. Their provenance is recorded in `w
 
 ## Hosting and database
 
-The demo is hosted on Render. The repository includes a multi-stage `Dockerfile`, `docker/start.sh`, and `docker/nginx.conf`; it has no `render.yaml`. The container builds the web app and server, then uses Nginx to serve static assets and proxy API requests. The inherited Dockerfile sets an obsolete mock payout default. Override it with the required sandbox setting when running the container, or startup fails.
+The demo is hosted on Render. The repository includes a multi-stage `Dockerfile`, `docker/start.sh`, and `docker/nginx.conf`; it has no `render.yaml`. The container builds the web app and server, then uses Nginx to serve static assets and proxy API requests. The Dockerfile defaults to `PAYPAL_MODE=sandbox`. Supply the required PayPal sandbox and judge account variables when starting the container.
 
 The deployment uses Neon Postgres for infrastructure. Neon is not a sponsor integration. `server/src/main.rs` selects SQLite for SQLite connection URLs and Postgres otherwise. Local development defaults to SQLite, and schema migrations are under `migrations/`.
 
