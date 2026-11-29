@@ -1,9 +1,11 @@
 use crate::domain::{self, Command, Ledger, Output, StoredEvent};
+use crate::timeline::{self, EventData, PendingEvent, TimelineViewer};
 use async_trait::async_trait;
 use contracts::*;
 use serde::{de::DeserializeOwned, Serialize};
 use sqlx::{any::AnyPoolOptions, Any, AnyPool, Row, Transaction};
 use std::{
+    collections::BTreeMap,
     io::Write,
     sync::{
         atomic::{AtomicI64, Ordering},
@@ -11,6 +13,8 @@ use std::{
     },
     time::Duration,
 };
+
+const OLD_TIMELINE_BACKFILL_MARKER: &str = "claim-timeline-backfill-v1";
 
 #[async_trait]
 pub trait Storage: Send + Sync {
@@ -212,13 +216,40 @@ impl SqlStore {
         .execute(&pool)
         .await
         .map_err(connect_error)?;
+        sqlx::raw_sql(if sqlite {
+            include_str!("../../migrations/sqlite/0006_claim_timeline.sql")
+        } else {
+            include_str!("../../migrations/postgres/0006_claim_timeline.sql")
+        })
+        .execute(&pool)
+        .await
+        .map_err(connect_error)?;
         let store = Self {
             pool,
             sqlite,
             signal: stderr_sink(),
             gauge_at: Arc::new(AtomicI64::new(i64::MIN)),
         };
-        let mut tx = store.begin_locked().await?;
+        let mut tx = if sqlite {
+            store.pool.begin_with("BEGIN IMMEDIATE").await
+        } else {
+            store.pool.begin().await
+        }
+        .map_err(connect_error)?;
+        if !sqlite {
+            sqlx::query("SELECT id FROM ledger_lock WHERE id = 1 FOR UPDATE")
+                .execute(&mut *tx)
+                .await
+                .map_err(connect_error)?;
+        }
+        sqlx::raw_sql(if sqlite {
+            include_str!("../../migrations/sqlite/0007_claim_timeline_milestones.sql")
+        } else {
+            include_str!("../../migrations/postgres/0007_claim_timeline_milestones.sql")
+        })
+        .execute(&mut *tx)
+        .await
+        .map_err(connect_error)?;
         // Upgrade existing inboxes once, outside normal ledger load/save.
         let legacy = sqlx::query(
             "SELECT id,payload FROM webhook_inbox WHERE id NOT IN (SELECT id FROM inbox_schedule)",
@@ -232,9 +263,37 @@ impl SqlStore {
                     .map_err(storage_error)?;
             put_inbox(&mut tx, &d).await?;
         }
-        let mut ledger = load(&mut tx).await?;
-        ledger.seed();
-        save(&mut tx, &ledger).await?;
+        let mut seed = Ledger::default();
+        seed.seed();
+        for (table, id, payload) in [
+            (
+                "budget_lines",
+                domain::BUDGET_ID.to_string(),
+                serde_json::to_string(&seed.budgets[&domain::BUDGET_ID]),
+            ),
+            (
+                "payees",
+                domain::PAYEE_ID.to_string(),
+                serde_json::to_string(&seed.payees[&domain::PAYEE_ID]),
+            ),
+        ] {
+            sqlx::query(&format!(
+                "INSERT INTO {table}(id,payload) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING"
+            ))
+            .bind(id)
+            .bind(payload.map_err(storage_error)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(connect_error)?;
+        }
+        if sqlx::query_scalar::<_, i64>("SELECT id FROM claim_timeline_milestone_migration")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(connect_error)?
+            .is_none()
+        {
+            migrate_timeline_milestones(&mut tx).await?;
+        }
         tx.commit().await.map_err(connect_error)?;
         Ok(store)
     }
@@ -247,6 +306,9 @@ impl SqlStore {
         Ok(tx)
     }
     async fn execute(&self, command: Command) -> Result<Output, ApiError> {
+        if let Command::Timeline { id, viewer } = command {
+            return Ok(Output::Timeline(self.claim_timeline(id, viewer).await?));
+        }
         let now = chrono::Utc::now().timestamp();
         if matches!(
             command,
@@ -394,6 +456,7 @@ impl SqlStore {
                     put_inbox(&mut tx, &row).await?;
                 }
             }
+            append_timeline(&mut tx, &ledger.pending_timeline).await?;
             tx.commit().await.map_err(storage_error)?;
             self.emit_verified_exhausted(exhausted).await;
         } else {
@@ -401,7 +464,171 @@ impl SqlStore {
         }
         result
     }
+
+    async fn claim_timeline(
+        &self,
+        id: ClaimId,
+        viewer: TimelineViewer,
+    ) -> Result<ClaimTimelineResponse, ApiError> {
+        let mut tx = self.pool.begin().await.map_err(storage_error)?;
+        if !self.sqlite {
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *tx)
+                .await
+                .map_err(storage_error)?;
+        }
+        let claim_key = id.to_string();
+        let claim = sqlx::query_scalar::<_, String>("SELECT payload FROM claims WHERE id = $1")
+            .bind(&claim_key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage_error)?
+            .map(|payload| serde_json::from_str::<Claim>(&payload))
+            .transpose()
+            .map_err(storage_error)?;
+        match (viewer, claim.as_ref()) {
+            (TimelineViewer::Claimant(owner), claim)
+                if claim.is_none_or(|claim| owner != claim.claimant_id) =>
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "scoped credential required",
+                ));
+            }
+            (TimelineViewer::Finance, None) => return Err(domain::not_found()),
+            _ => {}
+        }
+        let rows = sqlx::query(
+            "SELECT occurred_at, payload FROM claim_timeline
+             WHERE claim_id = $1 ORDER BY occurred_at, transaction_order, event_order",
+        )
+        .bind(&claim_key)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(storage_error)?;
+        let events = rows
+            .into_iter()
+            .map(|row| {
+                let at: String = row.try_get("occurred_at").map_err(storage_error)?;
+                let at = at.parse().map_err(storage_error)?;
+                let payload: String = row.try_get("payload").map_err(storage_error)?;
+                let data: EventData = serde_json::from_str(&payload).map_err(storage_error)?;
+                Ok(data.present(at, viewer))
+            })
+            .collect::<Result<Vec<_>, ApiError>>()?;
+        tx.rollback().await.map_err(storage_error)?;
+        Ok(ClaimTimelineResponse { events })
+    }
 }
+
+async fn append_timeline(
+    tx: &mut Transaction<'_, Any>,
+    events: &[PendingEvent],
+) -> Result<(), ApiError> {
+    for (index, event) in events.iter().enumerate() {
+        let payload = serde_json::to_string(&event.data).map_err(storage_error)?;
+        sqlx::query(
+            "INSERT INTO claim_timeline (transaction_order, event_order, claim_id, occurred_at, payload)
+             SELECT version, $1, $2, $3, $4 FROM ledger_lock WHERE id = 1",
+        )
+        .bind(index as i64)
+        .bind(event.claim_id.to_string())
+        .bind(event.occurred_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+        .bind(payload)
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error)?;
+    }
+    Ok(())
+}
+
+async fn migrate_timeline_milestones(tx: &mut Transaction<'_, Any>) -> Result<(), ApiError> {
+    let ledger = load(tx).await?;
+    if ledger.policy.contains_key(OLD_TIMELINE_BACKFILL_MARKER) {
+        remove_old_timeline_import(tx).await?;
+    }
+    let mut live = BTreeMap::<ClaimId, Vec<TimelineEventKind>>::new();
+    for row in sqlx::query("SELECT claim_id, payload FROM claim_timeline")
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage_error)?
+    {
+        let id: String = row.try_get("claim_id").map_err(storage_error)?;
+        let payload: String = row.try_get("payload").map_err(storage_error)?;
+        let data: EventData = serde_json::from_str(&payload).map_err(storage_error)?;
+        live.entry(ClaimId(id.parse().map_err(storage_error)?))
+            .or_default()
+            .push(data.kind);
+    }
+
+    let mut latest = BTreeMap::new();
+    for row in sqlx::query(
+        "SELECT claim_id, MAX(received) AS received FROM (
+             SELECT claim_id, received FROM inbox_schedule WHERE status IN ('applied','mismatch')
+             UNION ALL
+             SELECT claim_id, received FROM webhook_inbox_archive WHERE status IN ('applied','mismatch')
+         ) AS deliveries WHERE claim_id IS NOT NULL GROUP BY claim_id",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage_error)?
+    {
+        let id: String = row.try_get("claim_id").map_err(storage_error)?;
+        let time: i64 = row.try_get("received").map_err(storage_error)?;
+        timeline::record_payout_activity(&mut latest, ClaimId(id.parse().map_err(storage_error)?), time);
+    }
+
+    let events = timeline::legacy_milestones(&ledger, &live, latest, chrono::Utc::now());
+    for (index, event) in events.iter().enumerate() {
+        // Order zero is reserved for the import. Live writes increment the ledger lock first.
+        sqlx::query(
+            "INSERT INTO claim_timeline (transaction_order, event_order, claim_id, occurred_at, payload)
+             VALUES (0, $1, $2, $3, $4)",
+        )
+        .bind(index as i64)
+        .bind(event.claim_id.to_string())
+        .bind(event.occurred_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+        .bind(serde_json::to_string(&event.data).map_err(storage_error)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error)?;
+    }
+    sqlx::query("INSERT INTO claim_timeline_milestone_migration (id) VALUES (1)")
+        .execute(&mut **tx)
+        .await
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+async fn remove_old_timeline_import(tx: &mut Transaction<'_, Any>) -> Result<(), ApiError> {
+    let rows = sqlx::query(
+        "SELECT occurred_at, payload FROM claim_timeline
+         WHERE transaction_order = (SELECT MIN(transaction_order) FROM claim_timeline)",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    for row in &rows {
+        let at: String = row.try_get("occurred_at").map_err(storage_error)?;
+        let payload: String = row.try_get("payload").map_err(storage_error)?;
+        let data: EventData = serde_json::from_str(&payload).map_err(storage_error)?;
+        if !data.was_imported(at.parse().map_err(storage_error)?, rows.len()) {
+            return Ok(());
+        }
+    }
+    sqlx::query(
+        "DELETE FROM claim_timeline
+         WHERE transaction_order = (SELECT MIN(transaction_order) FROM claim_timeline)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(storage_error)?;
+    Ok(())
+}
+
 // Inbox policy. Admission is bounded by active rows and live payload bytes. Verified provider
 // deliveries are never deleted: terminal ones move, body and headers intact, into
 // webhook_inbox_archive after a hot window, which keeps the live inbox bounded. Dedupe lives in
@@ -1238,9 +1465,9 @@ async fn save(tx: &mut Transaction<'_, Any>, ledger: &Ledger) -> Result<(), ApiE
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::domain::{BUDGET_ID, CLAIMANT_ID, EVENT_ID};
+    use crate::domain::{BUDGET_ID, CLAIMANT_ID, EVENT_ID, PAYEE_ID};
 
     #[tokio::test]
     async fn reads_leave_lock_version_unchanged() {
@@ -1263,6 +1490,10 @@ mod tests {
         let before = version().fetch_one(&store.0.pool).await.unwrap();
         for command in [
             Command::Get(id),
+            Command::Timeline {
+                id,
+                viewer: TimelineViewer::Claimant(CLAIMANT_ID),
+            },
             Command::Receipt(id),
             Command::Budgets(EVENT_ID),
             Command::Payees,
@@ -1273,6 +1504,356 @@ mod tests {
             store.execute(command).await.unwrap();
             assert_eq!(version().fetch_one(&store.0.pool).await.unwrap(), before);
         }
+    }
+
+    #[tokio::test]
+    async fn sqlite_timeline_milestone_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        for version in [None, Some(1), Some(2), Some(3)] {
+            let path = dir.path().join(format!("legacy-{version:?}.db"));
+            timeline_milestone_migration(
+                &format!("sqlite://{}?mode=rwc", path.display()),
+                true,
+                version,
+            )
+            .await;
+        }
+    }
+
+    pub(crate) async fn timeline_milestone_migration(
+        url: &str,
+        sqlite: bool,
+        version: Option<i64>,
+    ) {
+        use TimelineEventKind::*;
+        let store = SqlStore::connect(url, sqlite).await.unwrap();
+        let amount = Cents::try_from(750).unwrap();
+        // r1 through r4 histories include reversed IDs, repeated refunds, returning funds,
+        // release before payment, and a contradictory success on a failed payout.
+        let histories: &[(&[&str], PayoutState, TimelineEventKind)] = &[
+            (&["Pending", "Succeeded"], PayoutState::Paid, PayoutPaid),
+            (
+                &["Pending", "Succeeded", "Refunded", "release", "Unknown"],
+                PayoutState::Paid,
+                PayoutPaid,
+            ),
+            (
+                &[
+                    "Pending",
+                    "Succeeded",
+                    "Refunded",
+                    "release",
+                    "Refunded",
+                    "release",
+                    "Reversed",
+                ],
+                PayoutState::Paid,
+                PayoutPaid,
+            ),
+            (
+                &["Pending", "Succeeded", "Failed", "release", "Unknown"],
+                PayoutState::Paid,
+                PayoutPaid,
+            ),
+            (
+                &["Pending", "Unknown", "release", "Succeeded", "Failed"],
+                PayoutState::Paid,
+                PayoutPaid,
+            ),
+            (
+                &["Pending", "Failed", "Reversed", "release", "Succeeded"],
+                PayoutState::PayoutFailed,
+                PayoutFailed,
+            ),
+            (&["Pending"], PayoutState::PayoutPending, PayoutPending),
+            (&["Ambiguous"], PayoutState::PayoutUnknown, PayoutUnknown),
+        ];
+        let create = |id| Command::Create {
+            id,
+            request: CreateClaimRequest {
+                event_id: EVENT_ID,
+                claimant_id: CLAIMANT_ID,
+                budget_line_id: BUDGET_ID,
+                receipt_text: format!("Synthetic historical clinic invoice {id}"),
+            },
+        };
+        let live_id = ClaimId::new();
+        if version.is_none() {
+            store.execute(create(live_id)).await.unwrap();
+        }
+        let mut ids = Vec::new();
+        for _ in histories {
+            let id = ClaimId::new();
+            ids.push(id);
+            for command in [
+                create(id),
+                Command::Submit {
+                    id,
+                    request: SubmitClaimRequest {
+                        fields: ReceiptFields {
+                            merchant: Some(format!("Synthetic clinic {id}")),
+                            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 12),
+                            total_cents: Some(amount),
+                            currency: Some(Currency::USD),
+                            uncertain: vec![],
+                        },
+                        items: vec![ReceiptItem {
+                            quantity: 1,
+                            unit_cents: amount,
+                        }],
+                    },
+                },
+                Command::Approve {
+                    approval_id: ApprovalId::new(),
+                    id,
+                    payee_id: PAYEE_ID,
+                    now: 100,
+                },
+                Command::PreparePayout {
+                    payout_id: PayoutId::new(),
+                    id,
+                    now: 101,
+                },
+            ] {
+                store.execute(command).await.unwrap();
+            }
+        }
+        let mut tx = store.begin_locked().await.unwrap();
+        let mut ledger = load(&mut tx).await.unwrap();
+        let mut old_events = Vec::new();
+        for (&id, &(history, state, _)) in ids.iter().zip(histories) {
+            ledger.claims.get_mut(&id).unwrap().state = state.claim_state();
+            ledger.payouts.get_mut(&id).unwrap().state = state;
+            const SAME_SECOND: i64 = 102;
+            for (index, status) in history.iter().enumerate() {
+                let key = format!("{id}-{:02}", history.len() - index);
+                let kind = if *status == "release" {
+                    ledger.evidence.insert(
+                        key,
+                        serde_json::json!({
+                            "kind": "finance-disposition", "at": SAME_SECOND,
+                            "facts": { "claim_id": id },
+                        }),
+                    );
+                    HoldReleased
+                } else {
+                    ledger.evidence.insert(
+                        key,
+                        serde_json::json!({
+                            "claim_id": id, "observed_at": SAME_SECOND,
+                            "observation": { "status": status },
+                        }),
+                    );
+                    timeline::provider_event(status).unwrap_or(PayoutUnknown)
+                };
+                old_events.push(PendingEvent {
+                    occurred_at: chrono::DateTime::from_timestamp(SAME_SECOND, 0).unwrap(),
+                    ..PendingEvent::new(id, kind, Some(amount), None)
+                });
+            }
+        }
+        sqlx::query(
+            "INSERT INTO webhook_inbox_archive(id,payload,status,received,claim_id,archived_at)
+                     VALUES ('later-observation','{}','applied',103,$1,104)",
+        )
+        .bind(ids[0].to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        save(&mut tx, &ledger).await.unwrap();
+        for id in &ids {
+            sqlx::query("DELETE FROM claim_timeline WHERE claim_id = $1")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DROP TABLE claim_timeline_milestone_migration")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
+        if let Some(version) = version {
+            // Earlier imports occupy the first event transaction, even when live rows
+            // were later persisted on the same displayed second.
+            append_timeline(&mut tx, &old_events).await.unwrap();
+            upsert(
+                &mut tx,
+                "policy_counters",
+                OLD_TIMELINE_BACKFILL_MARKER.into(),
+                &(OLD_TIMELINE_BACKFILL_MARKER, version),
+                &[],
+            )
+            .await
+            .unwrap();
+        } else {
+            sqlx::query("DROP TABLE claim_timeline")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let live = if version.is_some() {
+            store.execute(create(live_id)).await.unwrap();
+            let mut tx = store.begin_locked().await.unwrap();
+            let live_release = PendingEvent {
+                occurred_at: chrono::DateTime::from_timestamp(102, 0).unwrap(),
+                ..PendingEvent::new(
+                    ids[0],
+                    HoldReleased,
+                    Some(amount),
+                    Some("Live finance note".into()),
+                )
+            };
+            append_timeline(&mut tx, &[live_release]).await.unwrap();
+            tx.commit().await.unwrap();
+            let before_draft = store
+                .claim_timeline(live_id, TimelineViewer::Finance)
+                .await
+                .unwrap();
+            let before_release = store
+                .claim_timeline(ids[0], TimelineViewer::Finance)
+                .await
+                .unwrap()
+                .events
+                .into_iter()
+                .find(|event| event.internal_note.is_some())
+                .unwrap();
+            Some((
+                serde_json::to_value(before_draft).unwrap(),
+                serde_json::to_value(before_release).unwrap(),
+            ))
+        } else {
+            None
+        };
+        let before = timeline_test_ledger_snapshot(&store.pool).await;
+        store.pool.close().await;
+
+        let mut previous = None;
+        for _ in 0..2 {
+            let reopened = SqlStore::connect(url, sqlite).await.unwrap();
+            assert_eq!(timeline_test_ledger_snapshot(&reopened.pool).await, before);
+            let mut responses = Vec::new();
+            for (&id, &(_, _, payout_kind)) in ids.iter().zip(histories) {
+                let response = reopened
+                    .claim_timeline(id, TimelineViewer::Claimant(CLAIMANT_ID))
+                    .await
+                    .unwrap();
+                let live_release = live.as_ref().filter(|_| id == ids[0]);
+                if let Some((_, before_release)) = live_release {
+                    assert_eq!(
+                        response
+                            .events
+                            .iter()
+                            .filter(|event| event.kind == HoldReleased)
+                            .count(),
+                        1
+                    );
+                    let finance = reopened
+                        .claim_timeline(id, TimelineViewer::Finance)
+                        .await
+                        .unwrap();
+                    let preserved = finance
+                        .events
+                        .iter()
+                        .find(|event| event.kind == HoldReleased)
+                        .unwrap();
+                    assert_eq!(&serde_json::to_value(preserved).unwrap(), before_release);
+                    assert!(response
+                        .events
+                        .iter()
+                        .all(|event| event.internal_note.is_none()));
+                }
+                let events: Vec<_> = response
+                    .events
+                    .iter()
+                    .filter(|event| live_release.is_none() || event.kind != HoldReleased)
+                    .collect();
+                let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
+                assert_eq!(
+                    kinds,
+                    [
+                        ClaimApproved,
+                        PayoutStarted,
+                        payout_kind,
+                        LegacyHistorySummarized
+                    ]
+                );
+                assert!(response
+                    .events
+                    .windows(2)
+                    .all(|pair| pair[0].occurred_at <= pair[1].occurred_at));
+                assert_eq!(
+                    events[..3]
+                        .iter()
+                        .map(|event| event.occurred_at.timestamp())
+                        .collect::<Vec<_>>(),
+                    [100, 101, if id == ids[0] { 103 } else { 102 }],
+                );
+                assert_eq!(events[2].amount_cents, Some(amount));
+                assert_eq!(events[3].amount_cents, None);
+                responses.push(serde_json::to_value(response).unwrap());
+            }
+            let response = reopened
+                .claim_timeline(live_id, TimelineViewer::Finance)
+                .await
+                .unwrap();
+            if let Some((before_draft, _)) = &live {
+                assert_eq!(&serde_json::to_value(response).unwrap(), before_draft);
+            } else {
+                assert_eq!(
+                    response
+                        .events
+                        .iter()
+                        .map(|event| event.kind)
+                        .collect::<Vec<_>>(),
+                    [LegacyHistorySummarized]
+                );
+            }
+            if let Some(previous) = &previous {
+                assert_eq!(&responses, previous);
+            }
+            previous = Some(responses);
+            reopened.pool.close().await;
+        }
+    }
+
+    async fn timeline_test_ledger_snapshot(pool: &AnyPool) -> Vec<Vec<String>> {
+        // Both databases support json_array and CAST AS TEXT. Include every column.
+        let mut snapshot = Vec::new();
+        for (table, columns) in [
+            ("approvals", "id, claim_id, payload"),
+            ("budget_lines", "id, payload"),
+            ("claims", "id, budget_line_id, payload"),
+            ("immutable_requests", "id, payload"),
+            ("inbox_budget", "id, minute, used"),
+            (
+                "inbox_schedule",
+                "id, status, received, due, attempts, claim_id",
+            ),
+            ("ledger_lock", "id, version"),
+            ("payees", "id, payload"),
+            ("payout_events", "id, payout_id, payload"),
+            (
+                "payouts",
+                "id, claim_id, approval_id, sender_batch_id, payload",
+            ),
+            ("policy_counters", "id, payload"),
+            ("provider_evidence", "id, payload"),
+            ("receipt_sources", "id, payload"),
+            ("sandbox_events", "id, payload"),
+            ("submitted_requests", "id, payload"),
+            ("webhook_inbox", "id, payload"),
+            (
+                "webhook_inbox_archive",
+                "id, payload, status, received, claim_id, archived_at",
+            ),
+        ] {
+            let query =
+                format!("SELECT CAST(json_array({columns}) AS TEXT) FROM {table} ORDER BY id");
+            snapshot.push(sqlx::query_scalar(&query).fetch_all(pool).await.unwrap());
+        }
+        snapshot
     }
 }
 

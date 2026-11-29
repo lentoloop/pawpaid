@@ -6,6 +6,7 @@ import templates from "./templates.json";
 import { ApprovedSignin } from "./f2bo/Signin";
 import { initialLocale, localize, setLocale, t, text, type Locale } from "./i18n";
 import { RejectClaim, ResolvePayoutHold } from "./claim-actions";
+import { ClaimTimeline } from "./claim-timeline";
 import { z } from "zod";
 import {
   ApiFailure,
@@ -166,6 +167,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
   const currentHold = finance && record?.reconciliation_required;
   const financeReview = page === "06-finance-review";
   const payoutStatus = page === "07-payout-status";
+  const claimDetail = page === "04-claim-status" || financeReview || payoutStatus;
   function show(saved: ClaimResponse, checked = false) {
     loadedAt.current = new Date();
     checkedProvider.current = checked;
@@ -754,6 +756,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
     <>
     <div
       ref={root}
+      data-claim-detail={!gallery && claimDetail ? "" : undefined}
       onClick={(event) => {
         if (gallery || busy) return;
         const button =
@@ -799,6 +802,8 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
           <ResolvePayoutHold key={record.claim.id} {...{ record, busy, setBusy, show }}
             budget={budgets.budget_lines.find(line => line.id === record.claim.budget_line_id)} />}
       </div>, actionsHost)}
+    {!gallery && claimDetail && actionsHost && record &&
+      <ClaimTimeline key={record.claim.id} host={actionsHost} record={record} locale={locale} />}
     </>
   );
 }

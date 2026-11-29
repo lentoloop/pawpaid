@@ -1,4 +1,5 @@
-use contracts::*;
+use crate::timeline::{self, PendingEvent, TimelineViewer};
+use contracts::{TimelineEventKind::*, *};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -9,6 +10,7 @@ pub const BUDGET_ID: BudgetLineId = BudgetLineId(Uuid::from_u128(2));
 pub const CLAIMANT_ID: ClaimantId = ClaimantId(Uuid::from_u128(3));
 pub const PAYEE_ID: PayeeId = PayeeId(Uuid::from_u128(4));
 pub const APPROVER_ID: ApproverId = ApproverId(Uuid::from_u128(5));
+pub(crate) const APPROVAL_TTL_SECS: i64 = 900;
 
 #[derive(Debug, Clone, Default)]
 pub struct Ledger {
@@ -25,6 +27,7 @@ pub struct Ledger {
     pub evidence: BTreeMap<String, serde_json::Value>,
     pub inbox: BTreeMap<String, crate::webhook::Delivery>,
     pub sandbox_events: BTreeMap<String, String>,
+    pub(crate) pending_timeline: Vec<PendingEvent>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImmutableRequest {
@@ -66,6 +69,16 @@ impl Ledger {
             reconciliation_required: frozen(self, id),
             disposition_amounts: None,
         })
+    }
+    pub(crate) fn record_timeline(
+        &mut self,
+        id: ClaimId,
+        kind: TimelineEventKind,
+        amount: Option<Cents>,
+        note: Option<String>,
+    ) {
+        self.pending_timeline
+            .push(PendingEvent::new(id, kind, amount, note));
     }
     pub fn receipt(&self, id: ClaimId) -> Result<String, ApiError> {
         Ok(self.receipts.get(&id).ok_or_else(not_found)?.clone())
@@ -140,6 +153,10 @@ pub enum Command {
     },
     Webhook(PayPalWebhookRequest),
     Get(ClaimId),
+    Timeline {
+        id: ClaimId,
+        viewer: TimelineViewer,
+    },
     Receipt(ClaimId),
     Budgets(EventId),
     Payees,
@@ -176,6 +193,7 @@ pub enum Output {
     QueryDue(bool),
     ClaimantConfigured,
     Claim(ClaimResponse),
+    Timeline(ClaimTimelineResponse),
     Prepared {
         response: ClaimResponse,
         action: PayoutAction,
@@ -350,6 +368,12 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                             .map_err(|_| {
                                 ApiError::new(ErrorCode::InvalidInput, "reservation underflow")
                             })?;
+                            ledger.pending_timeline.push(PendingEvent::new(
+                                claim.id,
+                                ReservationReleased,
+                                Some(claim.amount_cents),
+                                None,
+                            ));
                         }
                         ledger.policy.insert(key, day);
                         // Keep claim facts/hashes and all payout evidence; remove raw demo input.
@@ -450,6 +474,7 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             };
             ledger.claims.insert(id, claim);
             ledger.receipts.insert(id, request.receipt_text);
+            ledger.record_timeline(id, ClaimCreated, None, None);
             Ok(Output::Claim(ledger.response(id)?))
         }
         Command::Extract { id, fields } => {
@@ -465,11 +490,15 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                 && fields.total_cents.is_some_and(|c| c > Cents::ZERO)
                 && fields.currency == Some(Currency::USD)
                 && fields.uncertain.is_empty();
+            let needs_info = !complete && claim.state != ClaimState::NeedsInfo;
             if !complete {
                 claim.state = claim.state.transition(ClaimState::NeedsInfo)?;
             }
             next_revision(claim)?;
             claim.fields = fields;
+            if needs_info {
+                ledger.record_timeline(id, ClaimNeedsInfo, None, None);
+            }
             Ok(Output::Claim(ledger.response(id)?))
         }
         Command::Submit { id, request } => {
@@ -523,6 +552,13 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             next_revision(claim)?;
             claim.amount_cents = amount;
             claim.fields = request.fields.clone();
+            let budget_line_id = claim.budget_line_id;
+            let event = match next {
+                ClaimState::DuplicateBlocked => ClaimDuplicateBlocked,
+                ClaimState::OverBudget => ClaimOverBudget,
+                _ => ClaimSubmitted,
+            };
+            ledger.record_timeline(id, event, Some(amount), None);
             if next == ClaimState::DuplicateBlocked {
                 return Err(ApiError::new(
                     ErrorCode::DuplicateReceipt,
@@ -535,9 +571,10 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                     "budget capacity exceeded",
                 ));
             }
-            let budget = ledger.budgets.get_mut(&claim.budget_line_id).unwrap();
+            let budget = ledger.budgets.get_mut(&budget_line_id).unwrap();
             budget.reserved_cents = budget.reserved_cents.checked_add(amount)?;
             ledger.submissions.insert(id, request);
+            ledger.record_timeline(id, ReservationPlaced, Some(amount), None);
             Ok(Output::Claim(ledger.response(id)?))
         }
         Command::Approve {
@@ -570,7 +607,7 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                 return Err(transition_error());
             }
             let expires_at = now
-                .checked_add(900)
+                .checked_add(APPROVAL_TTL_SECS)
                 .ok_or_else(|| ApiError::new(ErrorCode::InvalidInput, "time overflow"))?;
             let approval = Approval {
                 id: approval_id,
@@ -586,6 +623,8 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             ledger.approvals.insert(id, approval);
             let claim = ledger.claims.get_mut(&id).unwrap();
             claim.state = claim.state.transition(ClaimState::Approved)?;
+            let amount = claim.amount_cents;
+            ledger.record_timeline(id, ClaimApproved, Some(amount), None);
             Ok(Output::Claim(ledger.response(id)?))
         }
         Command::Reject { id, request } => {
@@ -616,6 +655,9 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                     .map_err(|_| ApiError::new(ErrorCode::InvalidInput, "reservation underflow"))?;
             claim.state = claim.state.transition(ClaimState::Rejected)?;
             claim.rejection_reason = Some(reason.to_owned());
+            let amount = claim.amount_cents;
+            ledger.record_timeline(id, ClaimRejected, Some(amount), None);
+            ledger.record_timeline(id, ReservationReleased, Some(amount), None);
             Ok(Output::Claim(ledger.response(id)?))
         }
         Command::PreparePayout { payout_id, id, now } => {
@@ -708,6 +750,8 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             ledger.payouts.insert(id, payout);
             let claim = ledger.claims.get_mut(&id).unwrap();
             claim.state = claim.state.transition(ClaimState::PayoutPending)?;
+            let amount = claim.amount_cents;
+            ledger.record_timeline(id, PayoutStarted, Some(amount), None);
             Ok(Output::Prepared {
                 response: ledger.response(id)?,
                 action: PayoutAction::SendNew,
@@ -936,11 +980,27 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                 claim.state = claim.state.transition(state.claim_state())?;
                 ledger.payouts.get_mut(&id).unwrap().state = state;
             }
+            let amount = Cents::try_from(amount).unwrap();
+            ledger.record_timeline(
+                id,
+                timeline::disposition_event(&request),
+                Some(amount),
+                Some(request.reason),
+            );
+            if let Some(state) = settlement {
+                let kind = if state == PayoutState::Paid {
+                    ReservationSettled
+                } else {
+                    ReservationReleased
+                };
+                ledger.record_timeline(id, kind, Some(amount), None);
+            }
             let mut response = ledger.response(id)?;
             response.disposition_amounts = Some(amounts);
             Ok(Output::Claim(response))
         }
         Command::NotSent(id) => {
+            let on_hold = frozen(ledger, id);
             let payout = ledger.payouts.get_mut(&id).ok_or_else(not_found)?;
             let record = ReconciliationRecord {
                 source: "create-not-sent".into(),
@@ -950,9 +1010,18 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             };
             if !payout.reconciliation.contains(&record) {
                 payout.reconciliation.push(record);
+                let amount = ledger.claims[&id].amount_cents;
+                ledger.record_timeline(id, PayoutNotSent, Some(amount), None);
+                if !on_hold {
+                    ledger.record_timeline(id, HoldPlaced, Some(amount), None);
+                }
             }
             Ok(Output::Claim(ledger.response(id)?))
         }
+        Command::Timeline { .. } => Err(ApiError::new(
+            ErrorCode::StorageUnavailable,
+            "timeline requires storage",
+        )),
         Command::Get(id) => Ok(Output::Claim(ledger.response(id)?)),
         Command::Receipt(id) => Ok(Output::Receipt(ledger.receipt(id)?)),
         Command::Budgets(event) => {
@@ -974,6 +1043,57 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
 }
 
 pub(crate) fn observe(
+    ledger: &mut Ledger,
+    id: ClaimId,
+    observation: Observation,
+) -> Result<(), ApiError> {
+    let on_hold = frozen(ledger, id);
+    let prior = ledger.payouts.get(&id).ok_or_else(not_found)?;
+    let before = (
+        prior.state,
+        prior.reconciliation.len(),
+        prior.paypal_batch_id.is_some(),
+        prior.item_id.is_some(),
+    );
+    let report = timeline::provider_event(&observation.status);
+    let webhook = observation.source.starts_with("sandbox-verified:")
+        || observation.source.starts_with("mock-webhook:");
+    apply_observation(ledger, id, observation)?;
+    let payout = &ledger.payouts[&id];
+    let after = (
+        payout.state,
+        payout.reconciliation.len(),
+        payout.paypal_batch_id.is_some(),
+        payout.item_id.is_some(),
+    );
+    let amount = Some(ledger.claims[&id].amount_cents);
+    if let Some(kind) = report.filter(|_| before != after || webhook) {
+        ledger.record_timeline(id, kind, amount, None);
+    }
+    if !on_hold && after.1 > before.1 {
+        ledger.record_timeline(id, HoldPlaced, amount, None);
+    }
+    if after.0 != before.0 {
+        if let Some(kind) = match after.0 {
+            PayoutState::Paid => Some(PayoutPaid),
+            PayoutState::PayoutFailed => Some(PayoutFailed),
+            PayoutState::PayoutUnknown => Some(PayoutUnknown),
+            PayoutState::PayoutPending => None,
+        } {
+            ledger.record_timeline(id, kind, amount, None);
+        }
+        if let Some(kind) = match after.0 {
+            PayoutState::Paid => Some(ReservationSettled),
+            PayoutState::PayoutFailed => Some(ReservationReleased),
+            _ => None,
+        } {
+            ledger.record_timeline(id, kind, amount, None);
+        }
+    }
+    Ok(())
+}
+
+fn apply_observation(
     ledger: &mut Ledger,
     id: ClaimId,
     observation: Observation,

@@ -1,7 +1,9 @@
+use crate::timeline::TimelineViewer;
 use crate::{
     domain::{Command, Output},
     Service,
 };
+use axum::Extension;
 use axum::{
     body::Bytes,
     extract::{
@@ -71,6 +73,7 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/api/claims/{id}/review", get(review))
         .route("/api/claims", post(create))
         .route("/api/claims/{id}", get(read))
+        .route("/api/claims/{id}/timeline", get(claim_timeline))
         .route("/api/claims/{id}/extract", post(extract))
         .route("/api/claims/{id}/submit", post(submit))
         .route("/api/claims/{id}/approve", post(approve))
@@ -114,6 +117,25 @@ async fn read(
             .await?,
     ))
 }
+async fn claim_timeline(
+    State(service): State<Arc<Service>>,
+    Extension(viewer): Extension<TimelineViewer>,
+    id: Result<Path<String>, PathRejection>,
+) -> Result<impl IntoResponse, HttpError> {
+    let id = ClaimId(uuid(&path(id)?)?);
+    match service
+        .storage
+        .execute(Command::Timeline { id, viewer })
+        .await?
+    {
+        Output::Timeline(response) => Ok((
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(response),
+        )),
+        _ => Err(ApiError::new(ErrorCode::StorageUnavailable, "unexpected storage output").into()),
+    }
+}
+
 async fn extract(
     State(service): State<Arc<Service>>,
     id: Result<Path<String>, PathRejection>,
@@ -356,6 +378,22 @@ async fn boundary(
         ))
         .into_response()
     };
+    // The timeline query checks ownership and projects finance notes in the same read.
+    if path
+        .strip_prefix("/api/claims/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(_, action)| action == "timeline")
+    {
+        let viewer = if is_finance {
+            TimelineViewer::Finance
+        } else if let Some(owner) = claimant {
+            TimelineViewer::Claimant(owner)
+        } else {
+            return reject();
+        };
+        request.extensions_mut().insert(viewer);
+        return next.run(request).await;
+    }
     if !is_finance {
         let Some(owner) = claimant else {
             return reject();

@@ -272,6 +272,16 @@ async fn webhook_route_limits_body_and_commit_failure_is_retryable_without_ledge
     service.payout(id, 101).await.unwrap();
     let good = inbox(&service, Verified);
     let app = crate::webhook::router(good.clone());
+    async fn timeline_kinds(service: &Service, id: ClaimId) -> Vec<TimelineEventKind> {
+        let crate::domain::Output::Timeline(response) = service.storage.execute(Command::Timeline {
+            id,
+            viewer: crate::timeline::TimelineViewer::Finance,
+        }).await.unwrap() else {
+            panic!("expected timeline");
+        };
+        response.events.into_iter().map(|event| event.kind).collect()
+    }
+    let timeline_before = timeline_kinds(&service, id).await;
     let before = snapshot(&service, id).await;
     let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
     // Deferred FK violation occurs on COMMIT, after dedupe and ledger writes succeeded.
@@ -292,6 +302,7 @@ async fn webhook_route_limits_body_and_commit_failure_is_retryable_without_ledge
     let response = app.clone().oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(snapshot(&service, id).await, before);
+    assert_eq!(timeline_kinds(&service, id).await, timeline_before);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sandbox_events")
         .fetch_one(&pool)
         .await
@@ -318,11 +329,18 @@ async fn webhook_route_limits_body_and_commit_failure_is_retryable_without_ledge
         ClaimState::Paid
     );
     let paid = snapshot(&service, id).await;
+    let paid_timeline = timeline_kinds(&service, id).await;
+    assert_eq!(&paid_timeline[timeline_before.len()..], [
+        TimelineEventKind::ProviderSucceeded,
+        TimelineEventKind::PayoutPaid,
+        TimelineEventKind::ReservationSettled,
+    ]);
     assert_eq!(
         app.clone().oneshot(request()).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
     assert_eq!(snapshot(&service, id).await, paid);
+    assert_eq!(timeline_kinds(&service, id).await, paid_timeline);
     let response = app
         .clone()
         .oneshot(

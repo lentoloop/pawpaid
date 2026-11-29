@@ -159,10 +159,64 @@ for (const locale of ['en', 'zh-Hant']) test(`real Postgres UI: ${locale} manual
     await page.locator('.outcome h2').filter({hasText:paid}).waitFor(); await capture('paid');
     const saved = await page.evaluate(async id => { const r = await fetch(`/api/claims/${id}`,{headers:{Authorization:`Bearer ${sessionStorage.getItem('finance')}`}}); if(!r.ok) throw new Error(`saved claim HTTP ${r.status}`); return r.json(); },claimId);
     check(saved.claim.state,'Paid','real stored state Paid'); check(saved.claim.fields.merchant,clinic,'real stored clinic'); check(saved.claim.amount_cents,750,'real stored amount');
+    const title = locale === 'en' ? 'Claim timeline' : '理賠時間軸';
+    const confirmed = locale === 'en' ? 'Provider confirmed the payout' : '撥款服務商確認撥款成功';
+    const timeline = page.getByRole('region', { name: title });
+    await timeline.getByRole('heading', { name: confirmed }).waitFor();
+    assert.equal(await timeline.locator('time').count(), 9, 'payout result refreshes the visible timeline');
+    if (locale === 'en') {
+      // A fresh browser session and client IP leave room in the existing per-IP request limit.
+      const finance = await signIn('finance', '127.0.0.4');
+      try {
+        await finance.page.goto(`${base}/06-finance-review.html?claim=${claimId}`);
+        await captureTimeline(finance.page, 'finance');
+      } finally { await finance.page.context().close(); }
+      const claimant = await signIn('claimant', '127.0.0.3');
+      try {
+        await claimant.page.goto(`${base}/04-claim-status.html?claim=${claimId}`);
+        await captureTimeline(claimant.page, 'claimant');
+      } finally { await claimant.page.context().close(); }
+    }
     check(errors,[],'no browser errors');
     assert.deepEqual(diagnostics.slice(start),[]);
   } finally { await context.close(); }
 });
+
+async function captureTimeline(page, role) {
+  const timeline = page.getByRole('region', { name: 'Claim timeline' });
+  await timeline.getByRole('heading', { name: 'Provider confirmed the payout' }).waitFor();
+  const headings = timeline.locator('ol h3');
+  assert.deepEqual(await headings.allTextContents(), [
+    'Claim created', 'Claim submitted', 'Funds reserved', 'Claim approved',
+    'Payout initiated', 'Provider reported a pending payout', 'Provider confirmed the payout',
+    'Payout recorded as paid', 'Reserved funds applied to payout',
+  ]);
+  await page.evaluate(() => document.fonts.ready);
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      const dark = colorScheme === 'dark';
+      assert.equal(await page.locator('html').evaluate(html => getComputedStyle(html).backgroundColor),
+        dark ? 'rgb(37, 28, 26)' : 'rgb(238, 232, 225)');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      const bounds = await timeline.evaluate(element => {
+        const banner = document.querySelector('.sandbox-banner');
+        const bannerHeight = banner?.getBoundingClientRect().height ?? 0;
+        const top = element.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo(0, top - bannerHeight - 8);
+        const panel = element.getBoundingClientRect();
+        return { top: panel.top, bottom: panel.bottom, bannerBottom: banner?.getBoundingClientRect().bottom ?? 0 };
+      });
+      assert.ok(bounds.top >= bounds.bannerBottom - 1, 'the sticky banner leaves the timeline heading visible');
+      assert.ok(bounds.bottom <= height + 1, 'the entire timeline fits in the screenshot');
+      await page.screenshot({
+        path: path.join(shots, `timeline-${role}-${colorScheme}-${width}x${height}.png`),
+        animations: 'disabled',
+      });
+    }
+  }
+}
 
 async function signIn(role, ip) {
   const context = await browser.newContext({
@@ -274,6 +328,23 @@ for (const [action, reservedChange, paidChange, status] of [
   const checkPayment = page.locator('button[data-original-label="Check payment status"]');
   assert.equal(await checkPayment.isDisabled(), true);
   await saveDisposition(page, heldId, action);
+
+  const timeline = page.getByRole('region', { name: 'Claim timeline' });
+  const event = {
+    clear: 'Finance cleared the payout hold',
+    paid: 'Finance manually recorded the payout as paid',
+    release: 'Finance manually recorded the payout as failed',
+  }[action];
+  await timeline.getByRole('heading', { name: event }).waitFor();
+  await timeline.getByText('Finance verified the provider evidence', { exact: true }).waitFor();
+  assert.equal(await timeline.getByRole('heading', { name: 'Provider confirmed the payout' }).count(), 0);
+  const claimant = await signIn('claimant', '127.0.0.3');
+  try {
+    await claimant.page.goto(`${base}/04-claim-status.html?claim=${heldId}`);
+    const claimantTimeline = claimant.page.getByRole('region', { name: 'Claim timeline' });
+    await claimantTimeline.getByRole('heading', { name: event }).waitFor();
+    assert.equal(await claimantTimeline.getByText('Finance verified the provider evidence', { exact: true }).count(), 0);
+  } finally { await claimant.page.context().close(); }
 
   const amounts = page.getByRole('table', { name: 'Disposition amounts', exact: true });
   const usd = cents => `USD ${(cents / 100).toFixed(2)}`;

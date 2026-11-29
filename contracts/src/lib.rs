@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -372,6 +372,65 @@ pub struct ClaimResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition_amounts: Option<DispositionAmounts>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineActorRole {
+    Claimant,
+    Finance,
+    Provider,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineEventKind {
+    ClaimCreated,
+    ClaimNeedsInfo,
+    ClaimSubmitted,
+    ClaimDuplicateBlocked,
+    ClaimOverBudget,
+    ClaimApproved,
+    ClaimRejected,
+    ReservationPlaced,
+    ReservationReleased,
+    ReservationSettled,
+    PayoutStarted,
+    PayoutNotSent,
+    PayoutUnknown,
+    PayoutPaid,
+    PayoutFailed,
+    ProviderPending,
+    ProviderSucceeded,
+    ProviderFailed,
+    ProviderRefunded,
+    ProviderReversed,
+    ProviderUnknown,
+    ProviderMismatch,
+    HoldPlaced,
+    HoldReleased,
+    ManuallyPaid,
+    ManuallyFailed,
+    PayoutPending,
+    LegacyHistorySummarized,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimTimelineEvent {
+    pub id: String,
+    pub occurred_at: DateTime<Utc>,
+    pub kind: TimelineEventKind,
+    pub actor_role: TimelineActorRole,
+    pub summary: String,
+    pub amount_cents: Option<Cents>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub internal_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimTimelineResponse {
+    pub events: Vec<ClaimTimelineEvent>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DispositionAmounts {
     pub before: BudgetLine,
@@ -501,6 +560,7 @@ pub fn schemas() -> Vec<(&'static str, String)> {
         RejectClaimRequest,
         PayoutClaimRequest,
         ClaimResponse,
+        ClaimTimelineResponse,
         BudgetLinesResponse,
         PayeesResponse,
         PayPalWebhookRequest,

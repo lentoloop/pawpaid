@@ -2310,3 +2310,130 @@ async fn finance_rejection_releases_only_its_reservation_and_is_terminal() {
         ClaimState::Submitted
     );
 }
+
+#[tokio::test]
+async fn claim_timeline_orders_financial_events_and_redacts_notes() {
+    let (service, _) = setup(MockPayoutFixture::Success).await;
+    let id = approved(&service).await;
+    let pending = service.payout(id, 101).await.unwrap();
+    let succeeded = envelope(&pending, "timeline-succeeded", PayoutEventKind::Succeeded);
+    webhook(&service, &succeeded).await.unwrap();
+    assert!(webhook(&service, &succeeded).await.unwrap().duplicate);
+    let failed = envelope(&pending, "timeline-conflict", PayoutEventKind::Failed);
+    webhook(&service, &failed).await.unwrap();
+    let reversed = envelope(&pending, "timeline-reversal", PayoutEventKind::Reversed);
+    webhook(&service, &reversed).await.unwrap();
+    let disposition = Command::Disposition {
+        id,
+        actor: "finance".into(),
+        request: domain::DispositionRequest {
+            disposition_id: "timeline-review".into(),
+            reason: "Internal finance review text".into(),
+            reserved_adjustment_cents: 0,
+            paid_adjustment_cents: 0,
+        },
+        now: 102,
+    };
+    service.claim(disposition.clone()).await.unwrap();
+    service.claim(disposition).await.unwrap();
+    let rejected = submitted(&service, "timeline-reject", 725, "Another synthetic clinic").await;
+    let rejection = Command::Reject {
+        id: rejected,
+        request: RejectClaimRequest {
+            reason: "Decision text".into(),
+        },
+    };
+    service.claim(rejection.clone()).await.unwrap();
+    service.claim(rejection).await.unwrap();
+
+    let owner = receipt_roots_server::http::claimant_token(&service.finance_token, CLAIMANT_ID);
+    let other =
+        receipt_roots_server::http::claimant_token(&service.finance_token, ClaimantId::new());
+    let finance = service.finance_token.clone();
+    let app = router(Arc::new(service));
+    let fetch = |id: ClaimId, token: Option<&str>| {
+        let mut request = Request::builder().uri(format!("/api/claims/{id}/timeline"));
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        app.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+
+    let response = fetch(id, Some(&finance)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let events = body["events"].as_array().unwrap();
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "claim_created",
+            "claim_submitted",
+            "reservation_placed",
+            "claim_approved",
+            "payout_started",
+            "provider_pending",
+            "provider_succeeded",
+            "payout_paid",
+            "reservation_settled",
+            "provider_failed",
+            "hold_placed",
+            "provider_reversed",
+            "hold_released",
+        ]
+    );
+    let times: Vec<_> = events
+        .iter()
+        .map(|event| {
+            let value = event["occurred_at"].as_str().unwrap();
+            assert!(value.ends_with('Z'));
+            chrono::DateTime::parse_from_rfc3339(value).unwrap()
+        })
+        .collect();
+    assert!(times.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert_eq!(events[2]["amount_cents"], 750);
+    assert_eq!(events[3]["actor_role"], "finance");
+    assert_eq!(events[6]["actor_role"], "provider");
+    assert_eq!(events[12]["internal_note"], "Internal finance review text");
+    assert!(!body.to_string().contains("mock-batch-"));
+
+    let response = fetch(id, Some(&owner)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let owner_body: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let owner_events = owner_body["events"].as_array().unwrap();
+    assert_eq!(owner_events.len(), events.len());
+    for (owner_event, finance_event) in owner_events.iter().zip(events) {
+        let mut expected = finance_event.clone();
+        expected.as_object_mut().unwrap().remove("internal_note");
+        assert_eq!(*owner_event, expected);
+    }
+
+    let response = fetch(rejected, Some(&finance)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let rejected_body: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let rejected_events = rejected_body["events"].as_array().unwrap();
+    assert_eq!(rejected_events[3]["kind"], "claim_rejected");
+    assert_eq!(rejected_events[4]["kind"], "reservation_released");
+    assert_eq!(rejected_events.len(), 5);
+    assert_eq!(
+        fetch(id, Some(&other)).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fetch(id, None).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fetch(ClaimId::new(), Some(&finance))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
