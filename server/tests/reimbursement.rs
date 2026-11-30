@@ -2399,6 +2399,7 @@ async fn claim_timeline_orders_financial_events_and_redacts_notes() {
     assert_eq!(events[3]["actor_role"], "finance");
     assert_eq!(events[6]["actor_role"], "provider");
     assert_eq!(events[12]["internal_note"], "Internal finance review text");
+    assert!(events[12]["amount_cents"].is_null());
     assert!(!body.to_string().contains("mock-batch-"));
 
     let response = fetch(id, Some(&owner)).await.unwrap();
@@ -2406,11 +2407,57 @@ async fn claim_timeline_orders_financial_events_and_redacts_notes() {
     let owner_body: serde_json::Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let owner_events = owner_body["events"].as_array().unwrap();
-    assert_eq!(owner_events.len(), events.len());
-    for (owner_event, finance_event) in owner_events.iter().zip(events) {
-        let mut expected = finance_event.clone();
-        expected.as_object_mut().unwrap().remove("internal_note");
-        assert_eq!(*owner_event, expected);
+    assert_eq!(&owner_events[..9], &events[..9]);
+    assert_eq!(owner_events.len(), 10);
+    let review = &owner_events[9];
+    assert_eq!(review["kind"], "payout_finance_review");
+    assert_eq!(
+        review["summary"],
+        "Payout in progress — finance is reviewing"
+    );
+    assert_eq!(review["actor_role"], "system");
+    assert!(review["amount_cents"].is_null());
+    assert!(review.get("internal_note").is_none());
+    assert!(!owner_body
+        .to_string()
+        .contains("Internal finance review text"));
+
+    let (held_service, _) = setup(MockPayoutFixture::Timeout).await;
+    let held = approved(&held_service).await;
+    held_service.payout(held, 101).await.unwrap();
+    held_service.claim(Command::NotSent(held)).await.unwrap();
+    let finance_token = held_service.finance_token.clone();
+    let held_owner = receipt_roots_server::http::claimant_token(&finance_token, CLAIMANT_ID);
+    let held_app = router(Arc::new(held_service));
+    for (token, expected) in [
+        (
+            &finance_token,
+            vec!["payout_unknown", "payout_not_sent", "hold_placed"],
+        ),
+        (&held_owner, vec!["payout_finance_review"]),
+    ] {
+        let response = held_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/claims/{held}/timeline"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let events = body["events"].as_array().unwrap();
+        let kinds = events
+            .iter()
+            .skip(5)
+            .map(|event| event["kind"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, expected);
     }
 
     let response = fetch(rejected, Some(&finance)).await.unwrap();

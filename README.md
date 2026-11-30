@@ -15,7 +15,7 @@ PayPal is the payment sponsor integration. The application uses the sandbox Payo
 
 Finance can record a manual disposition that adjusts reserved and paid totals. A paid ledger state alone therefore does not prove PayPal reported SUCCESS. The implementation is in `server/src/http.rs`, `server/src/domain.rs`, `server/src/lib.rs`, `server/src/sandbox.rs`, and `server/src/webhook.rs`.
 
-Claims predating the timeline feature show dated milestones and a history summary notice. The legacy database records approval and payout request times. It has no timestamps for claim creation, reservation, or rejection, so those milestones require a live timeline entry. The backfill shows one current payout state at the latest dated payout activity in the ledger, with the request time as a fallback. The migration replaces earlier imports of provider observations and hold releases and preserves live timeline entries. New claim activity is recorded in the same transaction as its ledger changes.
+At startup, the server compares each claim's timeline with the ledger and adds any missing milestones for creation, reservation, the finance decision, the payout request, and the current payout state. The first repair for a claim also adds a history summary. Approval and payout request times come from the ledger. For undated milestones, the timeline uses the earliest evidence that the milestone had occurred or the time of reconciliation. The server records live timeline events in the same transaction as the corresponding ledger changes.
 
 ## AI use
 

@@ -920,14 +920,14 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
             }
             let claim = ledger.claims.get(&id).ok_or_else(not_found)?;
             // Zero adjustments release the hold. Nonzero adjustments settle exactly this claim.
-            let amount = claim.amount_cents.get();
+            let amount = claim.amount_cents;
             let settlement = match (
                 request.reserved_adjustment_cents,
                 request.paid_adjustment_cents,
             ) {
                 (0, 0) => None,
-                (r, p) if r == -amount && p == amount => Some(PayoutState::Paid),
-                (r, 0) if r == -amount => Some(PayoutState::PayoutFailed),
+                (r, p) if r == -amount.get() && p == amount.get() => Some(PayoutState::Paid),
+                (r, 0) if r == -amount.get() => Some(PayoutState::PayoutFailed),
                 _ => {
                     return Err(ApiError::new(
                         ErrorCode::InvalidInput,
@@ -980,11 +980,10 @@ pub fn apply(ledger: &mut Ledger, command: Command) -> Result<Output, ApiError> 
                 claim.state = claim.state.transition(state.claim_state())?;
                 ledger.payouts.get_mut(&id).unwrap().state = state;
             }
-            let amount = Cents::try_from(amount).unwrap();
             ledger.record_timeline(
                 id,
                 timeline::disposition_event(&request),
-                Some(amount),
+                settlement.map(|_| amount),
                 Some(request.reason),
             );
             if let Some(state) = settlement {

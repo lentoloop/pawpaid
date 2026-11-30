@@ -341,8 +341,14 @@ for (const [action, reservedChange, paidChange, status] of [
   const claimant = await signIn('claimant', '127.0.0.3');
   try {
     await claimant.page.goto(`${base}/04-claim-status.html?claim=${heldId}`);
-    const claimantTimeline = claimant.page.getByRole('region', { name: 'Claim timeline' });
-    await claimantTimeline.getByRole('heading', { name: event }).waitFor();
+    const claimantTimeline = claimant.page.getByRole('region', { name: /Claim timeline|理賠時間軸/ });
+    await claimantTimeline.getByRole('heading', { name: 'Payout in progress — finance is reviewing', exact: true }).waitFor();
+    assert.equal(await claimantTimeline.getByRole('heading', { name: 'Payout in progress — finance is reviewing', exact: true }).count(), 1);
+    assert.equal(await claimantTimeline.getByRole('heading', { name: event, exact: true }).count(), 0);
+    const outcome = { paid: 'Payout recorded as paid', release: 'Payout recorded as failed' }[action];
+    if (outcome) await claimantTimeline.getByRole('heading', { name: outcome, exact: true }).waitFor();
+    await claimant.page.getByRole('button', { name: '繁中', exact: true }).click();
+    await claimantTimeline.getByRole('heading', { name: '撥款處理中，財務確認中', exact: true }).waitFor();
     assert.equal(await claimantTimeline.getByText('Finance verified the provider evidence', { exact: true }).count(), 0);
   } finally { await claimant.page.context().close(); }
 

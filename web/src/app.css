@@ -61,8 +61,11 @@
 
 @media (max-width: 600px) {
   .claim-timeline-events > li { padding-bottom: var(--space-2); }
-  .claim-timeline-event h3 { font-size: var(--text-base); line-height: 1.3; }
-  .claim-timeline-amount { font-size: var(--text-sm); }
+  .claim-timeline-event { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .claim-timeline-event > div { display: contents; }
+  .claim-timeline-event h3 { grid-area: 1 / 1; font-size: var(--text-base); line-height: 1.3; }
+  .claim-timeline-meta { grid-area: 2 / 1 / 3 / -1; }
+  .claim-timeline-amount { grid-area: 1 / 2; font-size: var(--text-sm); }
 }
 
 @media (prefers-color-scheme: dark) {

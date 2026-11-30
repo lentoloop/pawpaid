@@ -1,13 +1,13 @@
 //! Claim history uses typed facts and never exposes raw provider or receipt payloads.
-use crate::domain::{DispositionRequest, Ledger, APPROVAL_TTL_SECS};
+use crate::domain::{DispositionRequest, APPROVAL_TTL_SECS};
 use chrono::{DateTime, Utc};
 use contracts::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 const LEGACY_HISTORY_SUMMARY: &str =
-    "This claim was created before the timeline feature. Only major milestones are shown.";
+    "Some past activity is shown only as milestones. Dates may be approximate.";
 
 #[derive(Debug, Clone, Copy)]
 pub enum TimelineViewer {
@@ -75,6 +75,7 @@ impl EventData {
             ReservationSettled => (System, "Reserved funds applied to payout"),
             PayoutPending => (System, "Payout is pending"),
             LegacyHistorySummarized => (System, LEGACY_HISTORY_SUMMARY),
+            PayoutFinanceReview => (System, "Payout in progress — finance is reviewing"),
             PayoutStarted => (Finance, "Payout initiated"),
             PayoutNotSent => (System, "Payout could not be sent"),
             PayoutUnknown => (System, "Payout status unknown"),
@@ -98,7 +99,11 @@ impl EventData {
             kind: self.kind,
             actor_role,
             summary: summary.into(),
-            amount_cents: self.amount_cents,
+            amount_cents: if self.kind == HoldReleased {
+                None
+            } else {
+                self.amount_cents
+            },
             internal_note: match viewer {
                 TimelineViewer::Finance => self.internal_note,
                 TimelineViewer::Claimant(_) => None,
@@ -132,99 +137,246 @@ pub(crate) fn disposition_event(request: &DispositionRequest) -> TimelineEventKi
     }
 }
 
-impl EventData {
-    pub(crate) fn was_imported(&self, occurred_at: DateTime<Utc>, batch_size: usize) -> bool {
-        use TimelineEventKind::*;
-        // v3 imports used custom UUIDs. v1 and v2 used live-style UUIDs, but
-        // imported all their second-precision rows together at first startup.
-        self.id.get_version_num() == 8
-            || (occurred_at.timestamp_subsec_nanos() == 0
-                && match self.kind {
-                    // A lone legacy approval and a first live approval on the
-                    // exact second have the same shape. Keep that milestone.
-                    ClaimApproved => batch_size > 1,
-                    PayoutStarted | PayoutUnknown | ProviderPending | ProviderSucceeded
-                    | ProviderFailed | ProviderRefunded | ProviderReversed | ProviderUnknown
-                    | ProviderMismatch | HoldReleased | ManuallyPaid | ManuallyFailed => true,
-                    _ => false,
-                })
-    }
-}
-
-pub(crate) fn record_payout_activity(
-    latest: &mut BTreeMap<ClaimId, DateTime<Utc>>,
-    id: ClaimId,
-    at: i64,
-) {
-    if let Some(at) = DateTime::from_timestamp(at, 0) {
-        let prior = latest.entry(id).or_insert(at);
-        *prior = (*prior).max(at);
-    }
-}
-
-pub(crate) fn legacy_milestones(
-    ledger: &Ledger,
-    live: &BTreeMap<ClaimId, Vec<TimelineEventKind>>,
-    mut latest: BTreeMap<ClaimId, DateTime<Utc>>,
-    summarized_at: DateTime<Utc>,
-) -> Vec<PendingEvent> {
+pub(crate) fn present_events(
+    mut rows: Vec<(i64, DateTime<Utc>, EventData)>,
+    viewer: TimelineViewer,
+) -> Vec<ClaimTimelineEvent> {
     use TimelineEventKind::*;
-    for evidence in ledger.evidence.values() {
-        let (id, at) = if evidence["kind"] == "finance-disposition" {
-            (&evidence["facts"]["claim_id"], evidence["at"].as_i64())
-        } else {
-            (&evidence["claim_id"], evidence["observed_at"].as_i64())
-        };
-        if let (Ok(id), Some(at)) = (serde_json::from_value(id.clone()), at) {
-            record_payout_activity(&mut latest, id, at);
-        }
+    // Keep storage order within a stage, including repeated payout statuses.
+    rows.sort_by_key(|(_, at, data)| (*at, milestone_stage(data.kind)));
+    if matches!(viewer, TimelineViewer::Finance) {
+        return rows
+            .into_iter()
+            .map(|(_, at, data)| data.present(at, viewer))
+            .collect();
     }
 
-    let mut milestones = Vec::new();
-    for claim in ledger.claims.values() {
-        let live = live.get(&claim.id).map_or(&[][..], Vec::as_slice);
-        if live.contains(&ClaimCreated) {
-            continue;
+    // Confirm provider reports against the outcome in this transaction or an
+    // earlier one. A contradictory report belongs to finance review.
+    let paid: BTreeSet<_> = rows
+        .iter()
+        .filter(|(_, _, data)| data.kind == PayoutPaid)
+        .map(|(order, _, _)| *order)
+        .collect();
+    let failed: BTreeSet<_> = rows
+        .iter()
+        .filter(|(_, _, data)| data.kind == PayoutFailed)
+        .map(|(order, _, _)| *order)
+        .collect();
+    let mut events: Vec<ClaimTimelineEvent> = Vec::new();
+    let mut on_hold = false;
+    let mut outcome = None;
+    for (order, at, mut data) in rows {
+        match data.kind {
+            HoldPlaced => on_hold = true,
+            HoldReleased | ManuallyPaid | ManuallyFailed => on_hold = false,
+            _ => {}
         }
-        let mut add = |kind, time: Option<DateTime<Utc>>, amount_cents| {
-            if let Some(occurred_at) = time.filter(|_| !live.contains(&kind)) {
-                milestones.push(PendingEvent {
-                    claim_id: claim.id,
+        data.kind = match data.kind {
+            HoldPlaced | HoldReleased | PayoutNotSent | PayoutUnknown | ProviderUnknown
+            | ProviderMismatch | ProviderRefunded | ProviderReversed => PayoutFinanceReview,
+            ProviderPending if on_hold => PayoutFinanceReview,
+            ProviderSucceeded if !paid.contains(&order) && outcome != Some(PayoutPaid) => {
+                PayoutFinanceReview
+            }
+            ProviderFailed if !failed.contains(&order) && outcome != Some(PayoutFailed) => {
+                PayoutFinanceReview
+            }
+            ManuallyPaid => PayoutPaid,
+            ManuallyFailed => PayoutFailed,
+            kind => kind,
+        };
+        if matches!(data.kind, PayoutPaid | PayoutFailed) {
+            outcome = Some(data.kind);
+        }
+        if data.kind == PayoutFinanceReview {
+            if events
+                .last()
+                .is_some_and(|event| event.kind == PayoutFinanceReview)
+            {
+                continue;
+            }
+            data.amount_cents = None;
+        }
+        events.push(data.present(at, viewer));
+    }
+    events
+}
+
+const MILESTONE_STAGES: usize = 6;
+
+fn milestone_stage(kind: TimelineEventKind) -> usize {
+    use TimelineEventKind::*;
+    match kind {
+        ClaimCreated => 0,
+        ClaimSubmitted => 1,
+        ReservationPlaced => 2,
+        ClaimApproved | ClaimRejected => 3,
+        PayoutStarted => 4,
+        _ => 5,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RecordedMilestones {
+    first_at: HashMap<TimelineEventKind, DateTime<Utc>>,
+    latest_at: [Option<DateTime<Utc>>; MILESTONE_STAGES],
+    backfilled: Vec<(i64, TimelineEventKind, DateTime<Utc>)>,
+    live_payout_started: bool,
+}
+
+impl RecordedMilestones {
+    pub(crate) fn record(
+        &mut self,
+        kind: TimelineEventKind,
+        at: DateTime<Utc>,
+        transaction_order: i64,
+        event_order: i64,
+    ) {
+        self.first_at
+            .entry(kind)
+            .and_modify(|prior| *prior = (*prior).min(at))
+            .or_insert(at);
+        let latest = &mut self.latest_at[milestone_stage(kind)];
+        *latest = (*latest).max(Some(at));
+        if transaction_order == 0 && kind != TimelineEventKind::LegacyHistorySummarized {
+            self.backfilled.push((event_order, kind, at));
+        }
+        self.live_payout_started |=
+            transaction_order != 0 && kind == TimelineEventKind::PayoutStarted;
+    }
+
+    pub(crate) fn missing_payout(&self, state: PayoutState) -> Option<TimelineEventKind> {
+        use TimelineEventKind::*;
+        let kind = match state {
+            PayoutState::PayoutPending if self.live_payout_started => return None,
+            PayoutState::PayoutPending => PayoutPending,
+            PayoutState::PayoutUnknown => PayoutUnknown,
+            PayoutState::Paid if self.first_at.contains_key(&ManuallyPaid) => return None,
+            PayoutState::Paid => PayoutPaid,
+            PayoutState::PayoutFailed if self.first_at.contains_key(&ManuallyFailed) => {
+                return None
+            }
+            PayoutState::PayoutFailed => PayoutFailed,
+        };
+        (!self.first_at.contains_key(&kind)).then_some(kind)
+    }
+
+    pub(crate) fn missing(
+        &self,
+        facts: MilestoneFacts,
+        last_payout_activity: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+        events: &mut Vec<PendingEvent>,
+        corrections: &mut Vec<(i64, DateTime<Utc>)>,
+    ) {
+        use TimelineEventKind::*;
+        let id = facts.claim.id;
+        let amount = Some(facts.claim.amount_cents);
+        let before = events.len();
+        let mut add = |kind, occurred_at, amount_cents| {
+            if !self.first_at.contains_key(&kind) {
+                events.push(PendingEvent {
+                    claim_id: id,
                     occurred_at,
                     data: EventData::new(kind, amount_cents, None),
                 });
             }
         };
-        // Legacy creation, submission and rejection have no stored timestamps.
-        if let Some(approval) = ledger.approvals.get(&claim.id) {
-            let at = approval
-                .expires_at
-                .checked_sub(APPROVAL_TTL_SECS)
-                .and_then(|at| DateTime::from_timestamp(at, 0));
-            add(ClaimApproved, at, Some(approval.amount_cents));
+        let approved_at = facts.approval.as_ref().and_then(|approval| {
+            let time = approval.expires_at.checked_sub(APPROVAL_TTL_SECS)?;
+            DateTime::from_timestamp(time, 0)
+        });
+        let payout_at = last_payout_activity.max(facts.requested_at);
+        // For undated milestones, use the earliest evidence they already existed.
+        // Fall back to the time the ledger was observed.
+        let reservation_at = [
+            ClaimSubmitted,
+            ClaimApproved,
+            ClaimRejected,
+            ReservationReleased,
+            ReservationSettled,
+            PayoutStarted,
+            PayoutPending,
+            PayoutUnknown,
+            PayoutPaid,
+            PayoutFailed,
+            ManuallyPaid,
+            ManuallyFailed,
+        ]
+        .iter()
+        .filter_map(|kind| self.first_at.get(kind).copied())
+        .chain(approved_at)
+        .chain(facts.requested_at)
+        .chain(payout_at)
+        .min()
+        .unwrap_or(now);
+        let created_at = self.first_at.values().copied().min().unwrap_or(now);
+        add(ClaimCreated, created_at.min(reservation_at), None);
+        if facts.submitted {
+            add(ReservationPlaced, reservation_at, amount);
         }
-        let requested_at = ledger
-            .requests
-            .get(&claim.id)
-            .and_then(|request| DateTime::from_timestamp(request.first_attempt_at, 0));
-        add(PayoutStarted, requested_at, Some(claim.amount_cents));
-        if let Some(payout) = ledger
-            .payouts
-            .get(&claim.id)
-            .filter(|_| !live.contains(&PayoutStarted))
-        {
-            let kind = match payout.state {
-                PayoutState::PayoutPending => PayoutPending,
-                PayoutState::PayoutUnknown => PayoutUnknown,
-                PayoutState::Paid if live.contains(&ManuallyPaid) => ManuallyPaid,
-                PayoutState::Paid => PayoutPaid,
-                PayoutState::PayoutFailed if live.contains(&ManuallyFailed) => ManuallyFailed,
-                PayoutState::PayoutFailed => PayoutFailed,
-            };
-            let last_activity = latest.get(&claim.id).copied().max(requested_at);
-            add(kind, last_activity, Some(claim.amount_cents));
+        if let Some(approval) = facts.approval {
+            add(
+                ClaimApproved,
+                approved_at.unwrap_or(now),
+                Some(approval.amount_cents),
+            );
         }
-        add(LegacyHistorySummarized, Some(summarized_at), None);
+        if facts.claim.state == ClaimState::Rejected {
+            add(ClaimRejected, now, amount);
+        }
+        if let Some(at) = facts.requested_at {
+            add(PayoutStarted, at, amount);
+        }
+        if let Some(kind) = facts.payout.and_then(|state| self.missing_payout(state)) {
+            add(kind, payout_at.unwrap_or(now), amount);
+        }
+        self.clamp_backfilled_times(&mut events[before..], corrections);
+        if events.len() > before && !self.first_at.contains_key(&LegacyHistorySummarized) {
+            events.push(PendingEvent {
+                claim_id: id,
+                occurred_at: now,
+                data: EventData::new(LegacyHistorySummarized, None, None),
+            });
+        }
     }
-    milestones
+
+    fn clamp_backfilled_times(
+        &self,
+        missing: &mut [PendingEvent],
+        corrections: &mut Vec<(i64, DateTime<Utc>)>,
+    ) {
+        // A ledger timestamp at the start of a second can tie its predecessor
+        // within that second. The API orders those ties by stage.
+        let mut predecessor = None;
+        for (stage, mut latest) in self.latest_at.into_iter().enumerate() {
+            for &(order, kind, at) in &self.backfilled {
+                if milestone_stage(kind) == stage {
+                    if let Some(floor) = predecessor.filter(|floor| *floor > at) {
+                        corrections.push((order, floor));
+                        latest = latest.max(Some(floor));
+                    }
+                }
+            }
+            for event in missing
+                .iter_mut()
+                .filter(|event| milestone_stage(event.data.kind) == stage)
+            {
+                event.occurred_at = event
+                    .occurred_at
+                    .max(predecessor.unwrap_or(event.occurred_at));
+                latest = latest.max(Some(event.occurred_at));
+            }
+            predecessor = predecessor.max(latest);
+        }
+    }
+}
+
+pub(crate) struct MilestoneFacts {
+    pub claim: Claim,
+    pub submitted: bool,
+    pub approval: Option<Approval>,
+    pub requested_at: Option<DateTime<Utc>>,
+    pub payout: Option<PayoutState>,
 }

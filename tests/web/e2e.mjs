@@ -387,7 +387,12 @@ test('claim timeline loads, retries, displays local time, and switches locale', 
       }, {
         id: '2', kind: 'legacy_history_summarized', actor_role: 'system',
         occurred_at: '2026-11-29T00:16:00Z',
-        summary: 'This claim was created before the timeline feature. Only major milestones are shown.',
+        summary: 'Some past activity is shown only as milestones. Dates may be approximate.',
+        amount_cents: null,
+      }, {
+        id: '3', kind: 'payout_finance_review', actor_role: 'system',
+        occurred_at: '2026-11-29T00:18:00Z',
+        summary: 'Payout in progress — finance is reviewing',
         amount_cents: null,
       }];
       return route.fulfill({ json: { events } });
@@ -405,14 +410,16 @@ test('claim timeline loads, retries, displays local time, and switches locale', 
     await timeline.getByText('No timeline events yet.').waitFor();
     await page.goto(url);
     await timeline.getByText('Funds reserved').waitFor();
-    await timeline.getByRole('heading', { name: 'This claim was created before the timeline feature. Only major milestones are shown.' }).waitFor();
+    await timeline.getByRole('heading', { name: 'Some past activity is shown only as milestones. Dates may be approximate.' }).waitFor();
     assert.match(await timeline.locator('time').first().innerText(), /8:15 AM/);
     assert.equal(await timeline.locator('time').first().getAttribute('datetime'), '2026-11-29T00:15:00Z');
     await timeline.getByText('USD 7.50', { exact: true }).waitFor();
+    await timeline.getByRole('heading', { name: 'Payout in progress — finance is reviewing' }).waitFor();
     await page.getByRole('button', { name: '繁中', exact: true }).click();
     const localized = page.getByRole('region', { name: '理賠時間軸' });
     await localized.getByText('已預留款項').waitFor();
-    await localized.getByRole('heading', { name: '此理賠建立於時間軸功能之前，只顯示主要里程碑' }).waitFor();
+    await localized.getByRole('heading', { name: '部分過往活動僅顯示里程碑，所示日期可能為估計值。' }).waitFor();
+    await localized.getByRole('heading', { name: '撥款處理中，財務確認中' }).waitFor();
     assert.equal(calls, 3);
   } finally { await context.close(); }
 });

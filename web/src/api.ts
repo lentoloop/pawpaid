@@ -86,7 +86,7 @@ export const timelineSchema = z.object({
       "payout_unknown", "payout_paid", "payout_failed", "provider_pending", "provider_succeeded",
       "provider_failed", "provider_refunded", "provider_reversed", "provider_unknown",
       "provider_mismatch", "hold_placed", "hold_released", "manually_paid", "manually_failed",
-      "payout_pending", "legacy_history_summarized",
+      "payout_pending", "legacy_history_summarized", "payout_finance_review",
     ]),
     actor_role: z.enum(["claimant", "finance", "provider", "system"]),
     summary: z.string(),

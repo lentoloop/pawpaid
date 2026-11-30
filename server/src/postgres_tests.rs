@@ -72,13 +72,29 @@ async fn stores(db: &Database) -> Vec<Arc<dyn Storage>> {
 }
 #[tokio::test]
 async fn postgres_timeline_milestone_migration() {
-    for version in [None, Some(1), Some(2), Some(3)] {
-        let Some(db) = Database::new().await else {
-            return;
-        };
-        crate::storage::tests::timeline_milestone_migration(&db.url, false, version).await;
-        db.finish().await;
-    }
+    let Some(db) = Database::new().await else {
+        return;
+    };
+    crate::storage::tests::timeline_milestone_migration(&db.url, false).await;
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn postgres_timeline_repairs_old_writes_on_restart() {
+    let Some(db) = Database::new().await else {
+        return;
+    };
+    crate::storage::tests::timeline_repairs_old_writes_on_restart(&db.url, false).await;
+    db.finish().await;
+}
+
+#[tokio::test]
+async fn postgres_timeline_orders_same_second_legacy_approval() {
+    let Some(db) = Database::new().await else {
+        return;
+    };
+    crate::storage::tests::timeline_orders_same_second_legacy_approval(&db.url, false).await;
+    db.finish().await;
 }
 
 #[tokio::test]
@@ -94,7 +110,6 @@ async fn postgres_migrations_empty_rerun_and_sqlite_shape() {
         include_str!("../../migrations/postgres/0004_inbox_limits.sql"),
         include_str!("../../migrations/postgres/0005_inbox_archive.sql"),
         include_str!("../../migrations/postgres/0006_claim_timeline.sql"),
-        include_str!("../../migrations/postgres/0007_claim_timeline_milestones.sql"),
     ];
     let sqlite = [
         include_str!("../../migrations/sqlite/0001_ledger.sql"),
@@ -103,7 +118,6 @@ async fn postgres_migrations_empty_rerun_and_sqlite_shape() {
         include_str!("../../migrations/sqlite/0004_inbox_limits.sql"),
         include_str!("../../migrations/sqlite/0005_inbox_archive.sql"),
         include_str!("../../migrations/sqlite/0006_claim_timeline.sql"),
-        include_str!("../../migrations/sqlite/0007_claim_timeline_milestones.sql"),
     ];
     // Exact DDL parity covers keys, references, checks, uniqueness and nullability.
     assert_eq!(pg, sqlite);
@@ -124,7 +138,7 @@ async fn postgres_migrations_empty_rerun_and_sqlite_shape() {
             .map(|r| &r.0)
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
-        19
+        18
     );
     sqlx::query("INSERT INTO policy_counters(id,payload) VALUES ('migration-sentinel', '[\"migration-sentinel\",7]')").execute(&pool).await.unwrap();
     for migration in pg {

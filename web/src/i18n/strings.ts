@@ -3891,8 +3891,14 @@ export const strings = [
   {
     "key": "timeline.legacy_history_summarized",
     "screen": "backoffice",
-    "en": "This claim was created before the timeline feature. Only major milestones are shown.",
-    "zh-Hant": "此理賠建立於時間軸功能之前，只顯示主要里程碑"
+    "en": "Some past activity is shown only as milestones. Dates may be approximate.",
+    "zh-Hant": "部分過往活動僅顯示里程碑，所示日期可能為估計值。"
+  },
+  {
+    "key": "timeline.payout_finance_review",
+    "screen": "backoffice",
+    "en": "Payout in progress — finance is reviewing",
+    "zh-Hant": "撥款處理中，財務確認中"
   },
   {
     "key": "timeline.claim_created",
