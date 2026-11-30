@@ -339,6 +339,7 @@ async fn finance_disposition_is_authorized_append_only_idempotent_and_claim_scop
             .unwrap()
     };
     let before = snapshot(&service, id).await;
+    assert_eq!(before["claim"]["reconciliation_required"], true);
     for token in [
         "".to_string(),
         crate::http::claimant_token("test-finance", CLAIMANT_ID),
@@ -372,6 +373,7 @@ async fn finance_disposition_is_authorized_append_only_idempotent_and_claim_scop
         StatusCode::OK
     );
     let after = snapshot(&service, id).await;
+    assert_eq!(after["claim"]["reconciliation_required"], false);
     assert_eq!(after["budget"]["budget_lines"][0]["reserved_cents"], 100);
     assert_eq!(after["budget"]["budget_lines"][0]["paid_cents"], 500);
     assert_eq!(
@@ -435,10 +437,11 @@ async fn finance_disposition_is_authorized_append_only_idempotent_and_claim_scop
         item_id: p.item_id,
         source: "sandbox-item-query:REVERSED".into(),
     };
-    service
+    let held_again = service
         .claim(Command::Observe { id, observation })
         .await
         .unwrap();
+    assert!(held_again.reconciliation_required);
     let crate::domain::Output::Prepared { action, .. } = service
         .storage
         .execute(Command::PreparePayout {
@@ -604,6 +607,7 @@ async fn verified_mismatch_record_and_inbox_dedupe_commit_together() {
     let id = approved(&service, 500).await;
     service.payout(id, 101).await.unwrap();
     let before = snapshot(&service, id).await;
+    let accounting_before = accounting_snapshot(&service, id).await;
     let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
     sqlx::raw_sql("PRAGMA foreign_keys=ON; CREATE TABLE fail_parent(id TEXT PRIMARY KEY); CREATE TABLE fail_commit(id TEXT REFERENCES fail_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER fail_mismatch AFTER INSERT ON sandbox_events BEGIN INSERT INTO fail_commit VALUES ('absent'); END;").execute(&pool).await.unwrap();
     let mut raw: Value =
@@ -626,7 +630,7 @@ async fn verified_mismatch_record_and_inbox_dedupe_commit_together() {
     good.retry().await.unwrap();
     let result = service.claim(Command::Get(id)).await.unwrap();
     assert_eq!(result.payout.unwrap().reconciliation.len(), 1);
-    assert_eq!(accounting_snapshot(&service, id).await, before);
+    assert_eq!(accounting_snapshot(&service, id).await, accounting_before);
     let status: String =
         sqlx::query_scalar("SELECT json_extract(payload, '$.status') FROM webhook_inbox")
             .fetch_one(&pool)

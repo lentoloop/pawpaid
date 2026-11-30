@@ -15,6 +15,8 @@ PayPal is the payment sponsor integration. The application uses the sandbox Payo
 
 Finance can record a manual disposition that adjusts reserved and paid totals. A paid ledger state alone therefore does not prove PayPal reported SUCCESS. The implementation is in `server/src/http.rs`, `server/src/domain.rs`, `server/src/lib.rs`, `server/src/sandbox.rs`, and `server/src/webhook.rs`.
 
+At startup, the server compares each claim's timeline with the ledger and adds any missing milestones for creation, reservation, the finance decision, the payout request, and the current payout state. The first repair for a claim also adds a history summary. Approval and payout request times come from the ledger. For undated milestones, the timeline uses the earliest evidence that the milestone had occurred or the time of reconciliation. The server records live timeline events in the same transaction as the corresponding ledger changes.
+
 ## AI use
 
 The live deployment runs `LLM_MODE=manual`. Receipt fields are entered by hand. There is no live AI receipt extraction.
@@ -25,7 +27,7 @@ The four demo animal photos are AI-generated. Their provenance is recorded in `w
 
 ## Hosting and database
 
-The demo is hosted on Render. The repository includes a multi-stage `Dockerfile`, `docker/start.sh`, and `docker/nginx.conf`; it has no `render.yaml`. The container builds the web app and server, then uses Nginx to serve static assets and proxy API requests. The inherited Dockerfile sets an obsolete mock payout default. Override it with the required sandbox setting when running the container, or startup fails.
+The demo is hosted on Render. The repository includes a multi-stage `Dockerfile`, `docker/start.sh`, and `docker/nginx.conf`; it has no `render.yaml`. The container builds the web app and server, then uses Nginx to serve static assets and proxy API requests. The Dockerfile defaults to `PAYPAL_MODE=sandbox`. Supply the required PayPal sandbox and judge account variables when starting the container.
 
 The deployment uses Neon Postgres for infrastructure. Neon is not a sponsor integration. `server/src/main.rs` selects SQLite for SQLite connection URLs and Postgres otherwise. Local development defaults to SQLite, and schema migrations are under `migrations/`.
 

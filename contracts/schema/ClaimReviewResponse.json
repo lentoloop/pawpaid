@@ -78,6 +78,40 @@
       },
       "additionalProperties": false
     },
+    "BudgetLine": {
+      "type": "object",
+      "required": [
+        "approved_cents",
+        "category",
+        "event_id",
+        "id",
+        "paid_cents",
+        "reserved_cents"
+      ],
+      "properties": {
+        "approved_cents": {
+          "$ref": "#/definitions/Cents"
+        },
+        "category": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "paid_cents": {
+          "$ref": "#/definitions/Cents"
+        },
+        "reserved_cents": {
+          "$ref": "#/definitions/Cents"
+        }
+      },
+      "additionalProperties": false
+    },
     "Cents": {
       "type": "integer",
       "format": "int64",
@@ -122,6 +156,12 @@
         "receipt_sha256": {
           "$ref": "#/definitions/ReceiptHash"
         },
+        "rejection_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "revision": {
           "type": "integer",
           "format": "uint32",
@@ -152,6 +192,16 @@
         "claim": {
           "$ref": "#/definitions/Claim"
         },
+        "disposition_amounts": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DispositionAmounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "payout": {
           "anyOf": [
             {
@@ -161,6 +211,10 @@
               "type": "null"
             }
           ]
+        },
+        "reconciliation_required": {
+          "default": false,
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -171,6 +225,7 @@
         "Draft",
         "NeedsInfo",
         "Submitted",
+        "Rejected",
         "DuplicateBlocked",
         "OverBudget",
         "Approved",
@@ -185,6 +240,21 @@
       "enum": [
         "USD"
       ]
+    },
+    "DispositionAmounts": {
+      "type": "object",
+      "required": [
+        "after",
+        "before"
+      ],
+      "properties": {
+        "after": {
+          "$ref": "#/definitions/BudgetLine"
+        },
+        "before": {
+          "$ref": "#/definitions/BudgetLine"
+        }
+      }
     },
     "Payout": {
       "type": "object",

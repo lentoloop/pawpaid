@@ -81,14 +81,17 @@ for (const screen of Object.keys(templates)) test(`${screen}: every fixture swit
     const english = await visibleCopy(page);
     if(screen==='07-payout-status') assert.doesNotMatch((await page.locator('dl').allTextContents()).join(' '),/\b(?:null|undefined)\b/);
     await page.getByRole('button', { name: '繁中', exact: true }).click();
+    await page.getByRole('button', { name: '繁中', exact: true, pressed: true }).waitFor();
     assert.equal(await page.locator('html').getAttribute('lang'), 'zh-Hant');
     noEnglish(await visibleCopy(page));
     if(screen==='07-payout-status') assert.doesNotMatch((await page.locator('dl').allTextContents()).join(' '),/\b(?:null|undefined)\b/);
     assert.match(await page.title(), /[\u3400-\u9fff]/);
     assert.equal(await page.evaluate(() => localStorage.getItem('pawpaid.locale')), 'zh-Hant');
     await page.reload();
+    await page.getByRole('button', { name: '繁中', exact: true, pressed: true }).waitFor();
     noEnglish(await visibleCopy(page));
     await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.getByRole('button', { name: 'EN', exact: true, pressed: true }).waitFor();
     assert.deepEqual(await visibleCopy(page), english);
     assert.equal(await page.locator('html').getAttribute('lang'), 'en');
     assert.deepEqual(errors, []);
@@ -109,11 +112,13 @@ test('browser default, saved preference, sign-in error, and password survive swi
   try {
     await context.route('**/api/session', route => route.fulfill({status:401,json:{code:'FORBIDDEN',message:'raw server message'}}));
     const page=await context.newPage(); await page.goto(base);
+    await page.locator('.f2-signin').waitFor();
     assert.equal(await page.locator('html').getAttribute('lang'),'zh-Hant');
     await page.locator('input[type=password]').fill('local-test-input');
     await page.getByRole('button',{name:'EN',exact:true}).click();
     assert.equal(await page.locator('input[type=password]').inputValue(),'local-test-input');
     await page.reload();
+    await page.locator('.f2-signin').waitFor();
     assert.equal(await page.locator('html').getAttribute('lang'),'en');
     await page.locator('input[type=password]').fill('local-test-input');
     await page.getByRole('button',{name:'Sign in',exact:true}).click();
@@ -237,12 +242,14 @@ for (const [fixture,width] of [['sandbox',390],['sandbox',1440],['success',390],
 for (const [route, name] of [['/case','01-case'], ['/case/updates','02-rescue-timeline'], ['/case/identity','04-identity']]) {
   for (const locale of ['zh-Hant', 'en']) test(`public ${route}: ${locale} renders, mobile fits, demo only`, async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
+    const main = page.locator('.public-page main');
     const writes = [];
     page.on('request', request => { if (request.method() !== 'GET') writes.push(request.url()); });
     await page.goto(`${base}${route}?lang=${locale}`);
+    await main.waitFor();
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.locator('html').getAttribute('lang'), locale);
-    assert.equal(await page.locator('.public-page main').count(), 1);
+    assert.equal(await main.count(), 1);
     assert.ok((await page.locator('.public-page').innerText()).includes(locale === 'en' ? 'Demo' : '示範'));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.equal(await page.locator('input[type=password], form').count(), 0);
@@ -256,6 +263,7 @@ for (const [route, name] of [['/case','01-case'], ['/case/updates','02-rescue-ti
       await page.locator('a[href*="/case/identity"]').click();
       assert.equal(new URL(page.url()).pathname, '/case/identity');
       await page.goto(`${base}${route}?lang=${locale}`);
+      await main.waitFor();
     }
     if (route === '/case/identity') {
       assert.equal(await page.locator('.st:has(#sb) button[disabled]').count(), 1);
@@ -273,6 +281,7 @@ for (const [route, name] of [['/case','01-case'], ['/case/updates','02-rescue-ti
     }
     const other = locale === 'en' ? 'zh-Hant' : 'en';
     await page.locator(`.lang a[lang="${other}"]`).click();
+    await page.locator(`.public-page[lang="${other}"] main`).waitFor();
     assert.equal(await page.locator('html').getAttribute('lang'), other);
     assert.equal(await page.evaluate(() => localStorage.getItem('pawpaid.locale')), other);
     assert.deepEqual(writes, []);
@@ -284,9 +293,11 @@ test('public identity fixture states A–D match approved cards', async () => {
   const page = await browser.newPage();
   for (const [state, id] of [['A','sa'], ['B','sb'], ['C','sc'], ['D','sd']]) {
     await page.goto(`${base}/case/identity?lang=en&state=${state}`);
+    await page.locator('.public-page main').waitFor();
     assert.equal(await page.locator(`#${id}`).isVisible(), true);
     assert.equal(await page.locator('.st:visible, .thanks:visible').count(), 1);
     await page.locator('.lang a[lang="zh-Hant"]').click();
+    await page.locator('.public-page[lang="zh-Hant"] main').waitFor();
     assert.equal(await page.locator(`#${id}`).isVisible(), true);
   }
   await page.close();
@@ -300,6 +311,7 @@ test('back office sign-in and styles remain isolated from public routes', async 
   assert.equal(await page.locator('.public-page').count(), 0);
   assert.equal(await page.evaluate(() => [...document.styleSheets].some(sheet => [...sheet.cssRules].some(rule => rule.cssText.includes('.public-page')))), false);
   await page.goto(`${base}/case?lang=en`);
+  await page.locator('.public-page main').waitFor();
   assert.equal(await page.locator('input[type=password]').count(), 0);
   assert.equal(await page.evaluate(() => [...document.styleSheets].some(sheet => sheet.href?.includes('backoffice'))), false);
   await page.close();
@@ -354,4 +366,60 @@ test('F2 queue role denial differs from approval API refusal', async () => {
     noEnglish(await visibleCopy(page));
     assert.equal(await page.locator('[data-api-error]').count(),0);
   } finally {await context.close();}
+});
+
+test('claim timeline loads, retries, displays local time, and switches locale', async () => {
+  const context = await browser.newContext({ locale: 'en-US', timezoneId: 'Asia/Taipei' });
+  try {
+    await mockAPI(context, 'success');
+    let release;
+    const firstResponse = new Promise(resolve => { release = resolve; });
+    let calls = 0;
+    await context.route('**/api/claims/*/timeline', async route => {
+      calls++;
+      if (calls === 1) {
+        await firstResponse;
+        return route.fulfill({ status: 500, json: { code: 'STORAGE_UNAVAILABLE', message: 'private server detail' } });
+      }
+      const events = calls === 2 ? [] : [{
+        id: '1', kind: 'reservation_placed', actor_role: 'system',
+        occurred_at: '2026-11-29T00:15:00Z', summary: 'Funds reserved', amount_cents: 750,
+      }, {
+        id: '2', kind: 'legacy_history_summarized', actor_role: 'system',
+        occurred_at: '2026-11-29T00:16:00Z',
+        summary: 'Some past activity is shown only as milestones. Dates may be approximate.',
+        amount_cents: null,
+      }, {
+        id: '3', kind: 'payout_finance_review', actor_role: 'system',
+        occurred_at: '2026-11-29T00:18:00Z',
+        summary: 'Payout in progress — finance is reviewing',
+        amount_cents: null,
+      }];
+      return route.fulfill({ json: { events } });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const url = `${base}/04-claim-status.html?claim=${id}`;
+    await page.goto(url);
+    const timeline = page.getByRole('region', { name: 'Claim timeline' });
+    await timeline.getByRole('status').filter({ hasText: 'Loading timeline' }).waitFor();
+    release();
+    await timeline.getByRole('alert').filter({ hasText: 'Could not load the timeline' }).waitFor();
+    assert.doesNotMatch(await timeline.innerText(), /private server detail/);
+    await timeline.getByRole('button', { name: 'Retry timeline' }).click();
+    await timeline.getByText('No timeline events yet.').waitFor();
+    await page.goto(url);
+    await timeline.getByText('Funds reserved').waitFor();
+    await timeline.getByRole('heading', { name: 'Some past activity is shown only as milestones. Dates may be approximate.' }).waitFor();
+    assert.match(await timeline.locator('time').first().innerText(), /8:15 AM/);
+    assert.equal(await timeline.locator('time').first().getAttribute('datetime'), '2026-11-29T00:15:00Z');
+    await timeline.getByText('USD 7.50', { exact: true }).waitFor();
+    await timeline.getByRole('heading', { name: 'Payout in progress — finance is reviewing' }).waitFor();
+    await page.getByRole('button', { name: '繁中', exact: true }).click();
+    const localized = page.getByRole('region', { name: '理賠時間軸' });
+    await localized.getByText('已預留款項').waitFor();
+    await localized.getByRole('heading', { name: '部分過往活動僅顯示里程碑，所示日期可能為估計值。' }).waitFor();
+    await localized.getByRole('heading', { name: '撥款處理中，財務確認中' }).waitFor();
+    assert.equal(calls, 3);
+  } finally { await context.close(); }
 });

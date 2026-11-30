@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ClaimTimelineResponse",
+  "type": "object",
+  "required": [
+    "events"
+  ],
+  "properties": {
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ClaimTimelineEvent"
+      }
+    }
+  },
+  "definitions": {
+    "Cents": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 0.0
+    },
+    "ClaimTimelineEvent": {
+      "type": "object",
+      "required": [
+        "actor_role",
+        "id",
+        "kind",
+        "occurred_at",
+        "summary"
+      ],
+      "properties": {
+        "actor_role": {
+          "$ref": "#/definitions/TimelineActorRole"
+        },
+        "amount_cents": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Cents"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "internal_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/definitions/TimelineEventKind"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "summary": {
+          "type": "string"
+        }
+      }
+    },
+    "TimelineActorRole": {
+      "type": "string",
+      "enum": [
+        "claimant",
+        "finance",
+        "provider",
+        "system"
+      ]
+    },
+    "TimelineEventKind": {
+      "type": "string",
+      "enum": [
+        "claim_created",
+        "claim_needs_info",
+        "claim_submitted",
+        "claim_duplicate_blocked",
+        "claim_over_budget",
+        "claim_approved",
+        "claim_rejected",
+        "reservation_placed",
+        "reservation_released",
+        "reservation_settled",
+        "payout_started",
+        "payout_not_sent",
+        "payout_unknown",
+        "payout_paid",
+        "payout_failed",
+        "provider_pending",
+        "provider_succeeded",
+        "provider_failed",
+        "provider_refunded",
+        "provider_reversed",
+        "provider_unknown",
+        "provider_mismatch",
+        "hold_placed",
+        "hold_released",
+        "manually_paid",
+        "manually_failed",
+        "payout_pending",
+        "legacy_history_summarized",
+        "payout_finance_review"
+      ]
+    }
+  }
+}

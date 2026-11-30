@@ -53,6 +53,7 @@ fn approval_binds_every_fact_and_expiry() {
         amount_cents: Cents::try_from(120).unwrap(),
         revision: 1,
         state: ClaimState::Approved,
+        rejection_reason: None,
     };
     let approval = Approval {
         id: ApprovalId::new(),

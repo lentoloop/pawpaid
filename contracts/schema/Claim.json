@@ -39,6 +39,12 @@
     "receipt_sha256": {
       "$ref": "#/definitions/ReceiptHash"
     },
+    "rejection_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "revision": {
       "type": "integer",
       "format": "uint32",
@@ -61,6 +67,7 @@
         "Draft",
         "NeedsInfo",
         "Submitted",
+        "Rejected",
         "DuplicateBlocked",
         "OverBudget",
         "Approved",

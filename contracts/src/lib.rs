@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -120,6 +120,7 @@ pub enum ClaimState {
     Draft,
     NeedsInfo,
     Submitted,
+    Rejected,
     DuplicateBlocked,
     OverBudget,
     Approved,
@@ -145,6 +146,7 @@ pub const CLAIM_TRANSITIONS: &[(ClaimState, ClaimState)] = &[
     (ClaimState::NeedsInfo, ClaimState::DuplicateBlocked),
     (ClaimState::NeedsInfo, ClaimState::OverBudget),
     (ClaimState::Submitted, ClaimState::Approved),
+    (ClaimState::Submitted, ClaimState::Rejected),
     (ClaimState::Approved, ClaimState::PayoutPending),
     (ClaimState::PayoutPending, ClaimState::Paid),
     (ClaimState::PayoutPending, ClaimState::PayoutFailed),
@@ -203,6 +205,8 @@ pub struct Claim {
     pub amount_cents: Cents,
     pub revision: u32,
     pub state: ClaimState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection_reason: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -349,6 +353,11 @@ impl SubmitClaimRequest {
 pub struct ApproveClaimRequest {
     pub payee_id: PayeeId,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RejectClaimRequest {
+    pub reason: String,
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PayoutClaimRequest {}
@@ -358,6 +367,75 @@ pub struct ClaimResponse {
     pub claim: Claim,
     pub approval: Option<Approval>,
     pub payout: Option<Payout>,
+    #[serde(default)]
+    pub reconciliation_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition_amounts: Option<DispositionAmounts>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineActorRole {
+    Claimant,
+    Finance,
+    Provider,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineEventKind {
+    ClaimCreated,
+    ClaimNeedsInfo,
+    ClaimSubmitted,
+    ClaimDuplicateBlocked,
+    ClaimOverBudget,
+    ClaimApproved,
+    ClaimRejected,
+    ReservationPlaced,
+    ReservationReleased,
+    ReservationSettled,
+    PayoutStarted,
+    PayoutNotSent,
+    PayoutUnknown,
+    PayoutPaid,
+    PayoutFailed,
+    ProviderPending,
+    ProviderSucceeded,
+    ProviderFailed,
+    ProviderRefunded,
+    ProviderReversed,
+    ProviderUnknown,
+    ProviderMismatch,
+    HoldPlaced,
+    HoldReleased,
+    ManuallyPaid,
+    ManuallyFailed,
+    PayoutPending,
+    LegacyHistorySummarized,
+    PayoutFinanceReview,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimTimelineEvent {
+    pub id: String,
+    pub occurred_at: DateTime<Utc>,
+    pub kind: TimelineEventKind,
+    pub actor_role: TimelineActorRole,
+    pub summary: String,
+    pub amount_cents: Option<Cents>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub internal_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimTimelineResponse {
+    pub events: Vec<ClaimTimelineEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DispositionAmounts {
+    pub before: BudgetLine,
+    pub after: BudgetLine,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -480,8 +558,10 @@ pub fn schemas() -> Vec<(&'static str, String)> {
         ExtractClaimRequest,
         SubmitClaimRequest,
         ApproveClaimRequest,
+        RejectClaimRequest,
         PayoutClaimRequest,
         ClaimResponse,
+        ClaimTimelineResponse,
         BudgetLinesResponse,
         PayeesResponse,
         PayPalWebhookRequest,

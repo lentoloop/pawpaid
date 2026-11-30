@@ -159,6 +159,8 @@ pub fn apply(
                                 serde_json::json!({"claim_id":payout.claim_id, "delivery_id":delivery.id, "observation":query}));
                         }
                         if status == "mismatch" {
+                            let id = payout.claim_id;
+                            let on_hold = domain::frozen(ledger, id);
                             let record = ReconciliationRecord {
                                 source: format!("sandbox-verified:{event_id}"),
                                 status: "Mismatch".into(),
@@ -170,6 +172,21 @@ pub fn apply(
                             let p = ledger.payouts.get_mut(&payout.claim_id).unwrap();
                             if !p.reconciliation.contains(&record) {
                                 p.reconciliation.push(record);
+                                let amount = Some(ledger.claims[&id].amount_cents);
+                                ledger.record_timeline(
+                                    id,
+                                    TimelineEventKind::ProviderMismatch,
+                                    amount,
+                                    None,
+                                );
+                                if !on_hold {
+                                    ledger.record_timeline(
+                                        id,
+                                        TimelineEventKind::HoldPlaced,
+                                        amount,
+                                        None,
+                                    );
+                                }
                             }
                         }
                     }

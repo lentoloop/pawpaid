@@ -37,14 +37,19 @@ try {
   const ratio=different/(reference.width*reference.height);console.log({width,locale,styles,pixelDifference:ratio,threshold:0.20});assert.ok(ratio<0.20,'approved F2 sign-in pixel difference (blank password and no design note)');passed++;
   await page.route('**/fonts/**',async route=>{await new Promise(r=>setTimeout(r,1200));await route.continue();});
   await page.getByRole('button',{name:locale==='en'?'繁中':'EN',exact:true}).click();
+  await page.getByRole('button',{name:locale==='en'?'繁中':'EN',exact:true,pressed:true}).waitFor();
   const immediate=await page.locator('.f2-signin h1').evaluate(el=>({text:el.textContent,visible:el.checkVisibility(),display:[...document.fonts].map(f=>f.display)}));
   assert.ok(immediate.text.trim());assert.ok(immediate.visible);assert.ok(immediate.display.every(d=>d==='swap'));
   await page.screenshot({path:`${shots}/switch-first-frame-${width}-${locale}.png`});passed++;
   for(const route of ['/case','/case/updates','/case/identity']) {
-    await page.goto(`${base}${route}?lang=${locale}`);await page.evaluate(()=>document.fonts.ready);
+    await page.goto(`${base}${route}?lang=${locale}`);
+    await page.locator('.public-page main').waitFor();
+    await page.evaluate(()=>document.fonts.ready);
     await page.screenshot({path:`${shots}/${route.replaceAll('/','-').slice(1)}-${width}-${locale}.png`,fullPage:true});
     if(route.endsWith('updates')){assert.match(await page.locator('.idcard').innerText(),/126.50/);assert.equal(await page.locator('.track').getAttribute('aria-valuenow'),'69');assert.ok((await page.locator('time').allTextContents()).every(d=>d<='2026-11-12 23:59'));}
-    await page.locator(`.lang a[lang="${locale==='en'?'zh-Hant':'en'}"]`).click();
+    const other = locale==='en'?'zh-Hant':'en';
+    await page.locator(`.lang a[lang="${other}"]`).click();
+    await page.locator(`.public-page[lang="${other}"] main`).waitFor();
     const switched=await page.locator('h1').evaluate(el=>({text:el.textContent,visible:el.checkVisibility(),fonts:[...document.fonts].map(f=>f.display)}));
     assert.ok(switched.text.trim());assert.ok(switched.visible);assert.ok(switched.fonts.every(d=>d!=='block'));
     await page.screenshot({path:`${shots}/${route.replaceAll('/','-').slice(1)}-switch-${width}-${locale}.png`,fullPage:true});
@@ -63,7 +68,9 @@ try {
   ];
   await page.addInitScript(locale=>localStorage.setItem('pawpaid.locale',locale),locale);
   for(const specimen of cases) {
-    await page.goto(`${base}${specimen.url}`);await page.evaluate(()=>document.fonts.ready);
+    await page.goto(`${base}${specimen.url}`);
+    await page.locator('[data-locale-switch]').waitFor();
+    await page.evaluate(()=>document.fonts.ready);
     assert.match(await page.locator('body').evaluate(e=>getComputedStyle(e).fontFamily),/Be Vietnam Pro/);
     assert.equal(await page.locator('html').getAttribute('lang'),locale);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`${specimen.name}: horizontal overflow`);
@@ -146,9 +153,11 @@ try {
    if(state!=='normal' || name==='01-case')assert.ok(ratio<0.15,`${stem}: approved visual difference ${ratio}`);
    const card=await page.locator('.card').first().evaluate(el=>({background:getComputedStyle(el).backgroundColor,radius:getComputedStyle(el).borderRadius,font:getComputedStyle(el).fontFamily}));
    assert.equal(card.background,'rgb(255, 252, 248)');assert.match(card.font,/Be Vietnam Pro|Noto Sans CJK TC/);
-   await page.locator(`.lang a[lang="${locale==='en'?'zh-Hant':'en'}"]`).click();
+   const other = locale==='en'?'zh-Hant':'en';
+   await page.locator(`.lang a[lang="${other}"]`).click();
+   await page.locator(`.public-page[lang="${other}"] main`).waitFor();
    assert.equal(new URL(page.url()).searchParams.get('state'),state==='normal'?null:state);
-   assert.equal(await page.locator('.public-page').getAttribute('lang'),locale==='en'?'zh-Hant':'en');
+   assert.equal(await page.locator('html').getAttribute('lang'),other);
    assert.deepEqual(forbidden,[]);
    await context.close();passed++;
  }

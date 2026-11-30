@@ -23,6 +23,7 @@ const claimSchema = z.object({
     "Draft",
     "NeedsInfo",
     "Submitted",
+    "Rejected",
     "DuplicateBlocked",
     "OverBudget",
     "Approved",
@@ -31,6 +32,7 @@ const claimSchema = z.object({
     "PayoutFailed",
     "PayoutUnknown",
   ]),
+  rejection_reason: z.string().nullable().optional(),
 });
 const approvalSchema = z.object({
   id,
@@ -57,12 +59,43 @@ const payoutSchema = z.object({
     item_id: z.string().nullable(),
   })).default([]),
 });
+const budgetSchema = z.object({
+  id,
+  event_id: id,
+  category: z.string(),
+  approved_cents: cents,
+  reserved_cents: cents,
+  paid_cents: cents,
+});
 export const responseSchema = z.object({
   claim: claimSchema,
   approval: approvalSchema.nullable(),
   payout: payoutSchema.nullable(),
+  reconciliation_required: z.boolean().default(false),
+  disposition_amounts: z.object({ before: budgetSchema, after: budgetSchema }).optional(),
 });
 export type ClaimResponse = z.infer<typeof responseSchema>;
+export const timelineSchema = z.object({
+  events: z.array(z.object({
+    id: z.string(),
+    occurred_at: z.iso.datetime(),
+    kind: z.enum([
+      "claim_created", "claim_needs_info", "claim_submitted", "claim_duplicate_blocked",
+      "claim_over_budget", "claim_approved", "claim_rejected", "reservation_placed",
+      "reservation_released", "reservation_settled", "payout_started", "payout_not_sent",
+      "payout_unknown", "payout_paid", "payout_failed", "provider_pending", "provider_succeeded",
+      "provider_failed", "provider_refunded", "provider_reversed", "provider_unknown",
+      "provider_mismatch", "hold_placed", "hold_released", "manually_paid", "manually_failed",
+      "payout_pending", "legacy_history_summarized", "payout_finance_review",
+    ]),
+    actor_role: z.enum(["claimant", "finance", "provider", "system"]),
+    summary: z.string(),
+    amount_cents: cents.nullable(),
+    internal_note: z.string().optional(),
+  })),
+});
+export type ClaimTimelineEvents = z.infer<typeof timelineSchema>["events"];
+
 export const configSchema = z.object({
   paypal_mode: z.enum(["mock", "sandbox"]),
   llm_mode: z.enum(["mock", "manual", "gemini-free"]),
@@ -70,16 +103,7 @@ export const configSchema = z.object({
   claimant_id: id,
 });
 export const budgetsSchema = z.object({
-  budget_lines: z.array(
-    z.object({
-      id,
-      event_id: id,
-      category: z.string(),
-      approved_cents: cents,
-      reserved_cents: cents,
-      paid_cents: cents,
-    }),
-  ),
+  budget_lines: z.array(budgetSchema),
 });
 export type Budgets = z.infer<typeof budgetsSchema>;
 export const payeesSchema = z.object({

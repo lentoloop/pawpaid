@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
 import templates from "./templates.json";
 import { ApprovedSignin } from "./f2bo/Signin";
-import { initialLocale, localize, setLocale, text, type Locale } from "./i18n";
+import { initialLocale, localize, setLocale, t, text, type Locale } from "./i18n";
+import { RejectClaim, ResolvePayoutHold } from "./claim-actions";
+import { ClaimTimeline } from "./claim-timeline";
 import { z } from "zod";
 import {
   ApiFailure,
@@ -68,7 +70,7 @@ function pawpaidCopy(text: string): string {
 }
 const statusLabels: Record<ClaimResponse["claim"]["state"], string> = {
   Draft: "Draft", NeedsInfo: "Needs information", DuplicateBlocked: "Duplicate blocked",
-  OverBudget: "Over clinic estimate", Submitted: "Submitted", Approved: "Approved",
+  OverBudget: "Over clinic estimate", Submitted: "Submitted", Rejected: "Rejected", Approved: "Approved",
   PayoutPending: "Payment pending", Paid: "Paid", PayoutFailed: "Payment failed", PayoutUnknown: "Payment status unknown",
 };
 function originalLabel(element: Element): string {
@@ -90,6 +92,21 @@ const runtimeTemplates = Object.fromEntries(Object.entries(pawpaidTemplates).map
   fragment.content.querySelectorAll(".inset, .annotation").forEach(element => element.remove());
   return fragment.innerHTML;
 })]));
+const statusSummary = document.createElement("template");
+statusSummary.innerHTML = runtimeTemplates["04-claim-status"]?.[5] || "";
+const summary = statusSummary.content.querySelector(".ticket-summary");
+function claimSummaryTemplate(html: string) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  if (summary) template.content.querySelector("main > .stack")?.replaceChildren(summary.cloneNode(true));
+  return template.innerHTML;
+}
+const summaryIndex = -1;
+const summaryTemplates: Record<string, string> = {
+  "04-claim-status": claimSummaryTemplate(runtimeTemplates["04-claim-status"]?.[5] || ""),
+  "06-finance-review": claimSummaryTemplate(runtimeTemplates["06-finance-review"]?.[2] || ""),
+  "07-payout-status": claimSummaryTemplate(runtimeTemplates["07-payout-status"]?.[3] || ""),
+};
 function isShared(value: string): value is keyof typeof sharedTemplates { return Object.hasOwn(sharedTemplates, value); }
 function sharedName(): keyof typeof sharedTemplates {
   const value = params.get("shared") || "";
@@ -116,6 +133,7 @@ function go(target: string, id = storedId) {
 function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   const [switchHost, setSwitchHost] = useState<Element | null>(null);
+  const [actionsHost, setActionsHost] = useState<Element | null>(null);
   const boundFields = useRef("");
   const uncertaintyResolved = useRef(true);
   const [index, setIndex] = useState(
@@ -129,6 +147,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
   );
   useLayoutEffect(() => {
     setSwitchHost(root.current?.querySelector(".identity") || null);
+    setActionsHost(root.current?.querySelector("main > .stack") || null);
   }, [index]);
   const [record, setRecord] = useState<ClaimResponse | null>(null);
   const [budgets, setBudgets] = useState<Budgets>({ budget_lines: [] });
@@ -144,6 +163,11 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
   });
   const loadedAt = useRef<Date | null>(null);
   const checkedProvider = useRef(false);
+  const finance = Boolean(sessionStorage.getItem("finance"));
+  const currentHold = finance && record?.reconciliation_required;
+  const financeReview = page === "06-finance-review";
+  const payoutStatus = page === "07-payout-status";
+  const claimDetail = page === "04-claim-status" || financeReview || payoutStatus;
   function show(saved: ClaimResponse, checked = false) {
     loadedAt.current = new Date();
     checkedProvider.current = checked;
@@ -151,6 +175,10 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
     uncertaintyResolved.current = saved.claim.fields.uncertain.length === 0;
     sessionStorage.setItem("claim", saved.claim.id);
     const state = saved.claim.state;
+    if (page === "03-review" && state === "Rejected") {
+      go("04-claim-status", saved.claim.id);
+      return;
+    }
     if (page === "03-review")
       setIndex(
         state === "NeedsInfo"
@@ -173,6 +201,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
           DuplicateBlocked: 4,
           OverBudget: 4,
           Submitted: 5,
+          Rejected: summaryIndex,
           Approved: 6,
           PayoutPending: 7,
           Paid: 8,
@@ -188,7 +217,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
             : 7
           : state === "Submitted"
             ? 2
-            : 5,
+            : state === "Rejected" || saved.payout ? summaryIndex : 5,
       );
     if (page === "07-payout-status")
       setIndex(
@@ -196,6 +225,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
           Draft: 0,
           NeedsInfo: 0,
           Submitted: 0,
+          Rejected: summaryIndex,
           DuplicateBlocked: 0,
           OverBudget: 0,
           Approved: 0,
@@ -278,13 +308,14 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
     });
     host.querySelectorAll<HTMLButtonElement>("button:not(.locale-button)").forEach(button => {
       if (originalLabel(button) === "Send mock payout" && config?.paypal_mode === "sandbox") button.textContent = "Send sandbox payout";
+      if (!finance && originalLabel(button) === "Check payment status") button.textContent = t("claims.check-saved-payout");
     });
     host.querySelectorAll<HTMLLIElement>("li").forEach((li) => {
       const label = li.querySelector("button") ? originalLabel(li.querySelector("button")!) : "";
       if (label === "Mark resolved") li.hidden = uncertaintyResolved.current;
       if (label === "Mark unresolved") li.hidden = !uncertaintyResolved.current;
     });
-    host.querySelectorAll<HTMLButtonElement>("button:not(.locale-button)").forEach((b) => {
+    host.querySelectorAll<HTMLButtonElement>("button:not(.locale-button, [data-claim-actions] button)").forEach((b) => {
       if (b.dataset.initialDisabled === undefined)
         b.dataset.initialDisabled = String(b.disabled);
       b.disabled = b.dataset.initialDisabled === "true";
@@ -536,7 +567,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
           const amount = copy.querySelector(".amount");
           if (amount) amount.textContent = dollars(saved.claim.amount_cents);
           const link = copy.querySelector<HTMLAnchorElement>("a.btn");
-          if (link) link.href = `/06-finance-review.html?claim=${saved.claim.id}`;
+          if (link) link.href = `/${saved.payout ? "07-payout-status" : "06-finance-review"}.html?claim=${saved.claim.id}`;
           stack.append(copy);
         }
       }
@@ -567,17 +598,11 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
     });
     if (busy)
       host
-        .querySelectorAll<HTMLButtonElement>("button:not(.locale-button)")
+        .querySelectorAll<HTMLButtonElement>("button:not(.locale-button, [data-claim-actions] button)")
         .forEach((b) => (b.disabled = true));
-    host.querySelector("[data-reconciliation]")?.remove();
-    if (record?.payout?.reconciliation.length) {
-      const warning = document.createElement("p");
-      warning.dataset.reconciliation = "true";
-      warning.setAttribute("role", "alert");
-      warning.textContent = "Provider evidence needs finance reconciliation. This animal case is frozen. Do not pay again.";
-      host.querySelector("main")?.prepend(warning);
+    if (currentHold) {
       host.querySelectorAll<HTMLButtonElement>("button:not(.locale-button)").forEach((button) => {
-        if (["Send mock payout", "Check payment status"].includes(originalLabel(button) || ""))
+        if (["Send mock payout", "Check payment status"].includes(originalLabel(button)))
           button.disabled = true;
       });
     }
@@ -610,7 +635,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
       alert.append(chip);
       host.querySelector("main")?.prepend(alert);
     }
-  }, [index, record, budgets, queue, busy, ready, error, payees, config, locale]);
+  }, [index, record, budgets, queue, busy, ready, error, payees, config, locale, finance, currentHold]);
   useEffect(() => { if (root.current) localize(root.current); });
   async function action(label: string, button: HTMLButtonElement) {
     if (label === "Mark resolved" || label === "Mark unresolved") {
@@ -717,6 +742,10 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
       return;
     }
     if (label === "Send sandbox payout" || label === "Send mock payout" || label === "Check payment status") {
+      if (label === "Check payment status" && !finance) {
+        show(await request(`/claims/${id}`, responseSchema));
+        return;
+      }
       const saved = await request(`/claims/${id}/payout`, responseSchema, {});
       if (page === "07-payout-status") show(saved, true);
       else go("07-payout-status", id);
@@ -727,6 +756,7 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
     <>
     <div
       ref={root}
+      data-claim-detail={!gallery && claimDetail ? "" : undefined}
       onClick={(event) => {
         if (gallery || busy) return;
         const button =
@@ -746,10 +776,34 @@ function App({ locale, switcher }: { locale: Locale; switcher: React.ReactNode }
             ? sharedTemplates["s-permission-nonfinance"]
             : error && !record && (page === "04-claim-status" || page === "07-payout-status")
               ? sharedTemplates["s-error"]
-              : runtimeTemplates[page]?.[index] || runtimeTemplates[page]?.[0] || "",
+              : (index === summaryIndex ? summaryTemplates[page] : runtimeTemplates[page]?.[index]) || runtimeTemplates[page]?.[0] || "",
       }}
     />
     {switchHost && createPortal(switcher, switchHost)}
+    {!gallery && actionsHost && record && createPortal(
+      <div className="stack claim-actions" data-claim-actions>
+        {record.claim.state === "Rejected" && (page === "04-claim-status" || financeReview || payoutStatus) &&
+          <section className="panel">
+            <span className="rail" aria-hidden="true" />
+            <div className="panel-body">
+              <h2>{t("claims.claim-rejected")}</h2>
+              <dl className="kv facts-list">
+                <div><dt>{t("claims.rejection-reason")}</dt><dd data-literal>{record.claim.rejection_reason}</dd></div>
+              </dl>
+            </div>
+          </section>}
+        {finance && financeReview && record.claim.state === "Submitted" &&
+          <RejectClaim key={record.claim.id} {...{ record, busy, setBusy, show }} />}
+        {finance && financeReview && record.payout &&
+          <div className="actions"><a className="btn" href={`/07-payout-status.html?claim=${record.claim.id}`}>{text("Payout status")}</a></div>}
+        {currentHold && (financeReview || payoutStatus) &&
+          <p data-reconciliation role="alert">{t("claims.hold-warning")}</p>}
+        {finance && (financeReview || payoutStatus) && (currentHold || record.disposition_amounts) &&
+          <ResolvePayoutHold key={record.claim.id} {...{ record, busy, setBusy, show }}
+            budget={budgets.budget_lines.find(line => line.id === record.claim.budget_line_id)} />}
+      </div>, actionsHost)}
+    {!gallery && claimDetail && actionsHost && record &&
+      <ClaimTimeline key={record.claim.id} host={actionsHost} record={record} locale={locale} />}
     </>
   );
 }

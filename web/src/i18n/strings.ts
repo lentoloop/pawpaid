@@ -3815,5 +3815,353 @@ export const strings = [
     "screen": "all",
     "en": "No data",
     "zh-Hant": "無資料"
+  },
+  {
+    "key": "claims.reject",
+    "screen": "backoffice",
+    "en": "Reject claim",
+    "zh-Hant": "拒絕申請"
+  },
+  {
+    "key": "claims.rejected",
+    "screen": "backoffice",
+    "en": "Rejected",
+    "zh-Hant": "已拒絕"
+  },
+  {
+    "key": "timeline.heading",
+    "screen": "backoffice",
+    "en": "Claim timeline",
+    "zh-Hant": "理賠時間軸"
+  },
+  {
+    "key": "timeline.loading",
+    "screen": "backoffice",
+    "en": "Loading timeline…",
+    "zh-Hant": "正在載入時間軸…"
+  },
+  {
+    "key": "timeline.error",
+    "screen": "backoffice",
+    "en": "Could not load the timeline.",
+    "zh-Hant": "無法載入時間軸。"
+  },
+  {
+    "key": "timeline.retry",
+    "screen": "backoffice",
+    "en": "Retry timeline",
+    "zh-Hant": "重新載入時間軸"
+  },
+  {
+    "key": "timeline.empty",
+    "screen": "backoffice",
+    "en": "No timeline events yet.",
+    "zh-Hant": "目前沒有時間軸紀錄。"
+  },
+  {
+    "key": "timeline.internal_note",
+    "screen": "backoffice",
+    "en": "Internal finance note",
+    "zh-Hant": "財務內部備註"
+  },
+  {
+    "key": "timeline.role_claimant",
+    "screen": "backoffice",
+    "en": "Claim applicant",
+    "zh-Hant": "理賠申請人"
+  },
+  {
+    "key": "timeline.role_provider",
+    "screen": "backoffice",
+    "en": "Payout provider",
+    "zh-Hant": "撥款服務商"
+  },
+  {
+    "key": "timeline.role_system",
+    "screen": "backoffice",
+    "en": "System",
+    "zh-Hant": "系統"
+  },
+  {
+    "key": "timeline.payout_pending",
+    "screen": "backoffice",
+    "en": "Payout is pending",
+    "zh-Hant": "撥款處理中"
+  },
+  {
+    "key": "timeline.legacy_history_summarized",
+    "screen": "backoffice",
+    "en": "Some past activity is shown only as milestones. Dates may be approximate.",
+    "zh-Hant": "部分過往活動僅顯示里程碑，所示日期可能為估計值。"
+  },
+  {
+    "key": "timeline.payout_finance_review",
+    "screen": "backoffice",
+    "en": "Payout in progress — finance is reviewing",
+    "zh-Hant": "撥款處理中，財務確認中"
+  },
+  {
+    "key": "timeline.claim_created",
+    "screen": "backoffice",
+    "en": "Claim created",
+    "zh-Hant": "已建立理賠申請"
+  },
+  {
+    "key": "timeline.claim_needs_info",
+    "screen": "backoffice",
+    "en": "More information needed",
+    "zh-Hant": "需要補充資料"
+  },
+  {
+    "key": "timeline.claim_submitted",
+    "screen": "backoffice",
+    "en": "Claim submitted",
+    "zh-Hant": "已送出理賠申請"
+  },
+  {
+    "key": "timeline.claim_duplicate_blocked",
+    "screen": "backoffice",
+    "en": "Duplicate claim blocked",
+    "zh-Hant": "已攔截重複理賠申請"
+  },
+  {
+    "key": "timeline.claim_over_budget",
+    "screen": "backoffice",
+    "en": "Claim exceeds the clinic estimate",
+    "zh-Hant": "理賠金額超過診所預算"
+  },
+  {
+    "key": "timeline.claim_approved",
+    "screen": "backoffice",
+    "en": "Claim approved",
+    "zh-Hant": "已核准理賠申請"
+  },
+  {
+    "key": "timeline.claim_rejected",
+    "screen": "backoffice",
+    "en": "Finance rejected the claim",
+    "zh-Hant": "已拒絕理賠申請"
+  },
+  {
+    "key": "timeline.reservation_placed",
+    "screen": "backoffice",
+    "en": "Funds reserved",
+    "zh-Hant": "已預留款項"
+  },
+  {
+    "key": "timeline.reservation_released",
+    "screen": "backoffice",
+    "en": "Reserved funds released",
+    "zh-Hant": "已釋放預留款項"
+  },
+  {
+    "key": "timeline.reservation_settled",
+    "screen": "backoffice",
+    "en": "Reserved funds applied to payout",
+    "zh-Hant": "預留款項已用於撥款"
+  },
+  {
+    "key": "timeline.payout_started",
+    "screen": "backoffice",
+    "en": "Payout initiated",
+    "zh-Hant": "已開始撥款"
+  },
+  {
+    "key": "timeline.payout_not_sent",
+    "screen": "backoffice",
+    "en": "Payout could not be sent",
+    "zh-Hant": "無法送出撥款"
+  },
+  {
+    "key": "timeline.payout_unknown",
+    "screen": "backoffice",
+    "en": "Payout status unknown",
+    "zh-Hant": "撥款狀態不明"
+  },
+  {
+    "key": "timeline.payout_paid",
+    "screen": "backoffice",
+    "en": "Payout recorded as paid",
+    "zh-Hant": "撥款已記錄為已付款"
+  },
+  {
+    "key": "timeline.payout_failed",
+    "screen": "backoffice",
+    "en": "Payout recorded as failed",
+    "zh-Hant": "撥款已記錄為失敗"
+  },
+  {
+    "key": "timeline.provider_pending",
+    "screen": "backoffice",
+    "en": "Provider reported a pending payout",
+    "zh-Hant": "撥款服務商回報處理中"
+  },
+  {
+    "key": "timeline.provider_succeeded",
+    "screen": "backoffice",
+    "en": "Provider confirmed the payout",
+    "zh-Hant": "撥款服務商確認撥款成功"
+  },
+  {
+    "key": "timeline.provider_failed",
+    "screen": "backoffice",
+    "en": "Provider reported a failed payout",
+    "zh-Hant": "撥款服務商回報撥款失敗"
+  },
+  {
+    "key": "timeline.provider_refunded",
+    "screen": "backoffice",
+    "en": "Provider reported a refund",
+    "zh-Hant": "撥款服務商回報退款"
+  },
+  {
+    "key": "timeline.provider_reversed",
+    "screen": "backoffice",
+    "en": "Provider reported a reversal",
+    "zh-Hant": "撥款服務商回報撥款已沖銷"
+  },
+  {
+    "key": "timeline.provider_unknown",
+    "screen": "backoffice",
+    "en": "Provider reported an unknown status",
+    "zh-Hant": "撥款服務商回報狀態不明"
+  },
+  {
+    "key": "timeline.provider_mismatch",
+    "screen": "backoffice",
+    "en": "Provider details could not be matched",
+    "zh-Hant": "無法核對撥款服務商的資料"
+  },
+  {
+    "key": "timeline.hold_placed",
+    "screen": "backoffice",
+    "en": "Payout placed on hold for review",
+    "zh-Hant": "撥款已暫停，等待審查"
+  },
+  {
+    "key": "timeline.hold_released",
+    "screen": "backoffice",
+    "en": "Finance cleared the payout hold",
+    "zh-Hant": "財務已解除撥款暫停"
+  },
+  {
+    "key": "timeline.manually_paid",
+    "screen": "backoffice",
+    "en": "Finance manually recorded the payout as paid",
+    "zh-Hant": "財務已手動將撥款記錄為已付款"
+  },
+  {
+    "key": "timeline.manually_failed",
+    "screen": "backoffice",
+    "en": "Finance manually recorded the payout as failed",
+    "zh-Hant": "財務已手動將撥款記錄為失敗"
+  },
+  {
+    "key": "claims.claim-rejected",
+    "screen": "backoffice",
+    "en": "Claim rejected",
+    "zh-Hant": "申請已拒絕"
+  },
+  {
+    "key": "claims.rejection-reason",
+    "screen": "backoffice",
+    "en": "Rejection reason",
+    "zh-Hant": "拒絕理由"
+  },
+  {
+    "key": "claims.check-saved-payout",
+    "screen": "backoffice",
+    "en": "Check saved payout status",
+    "zh-Hant": "查看已儲存的撥款狀態"
+  },
+  {
+    "key": "claims.resolve-hold",
+    "screen": "backoffice",
+    "en": "Resolve payout hold",
+    "zh-Hant": "處理撥款暫停"
+  },
+  {
+    "key": "claims.hold-warning",
+    "screen": "backoffice",
+    "en": "Resolve the payout hold before checking the provider or sending a payout.",
+    "zh-Hant": "請先處理撥款暫停，再向付款平台查詢或送出撥款。"
+  },
+  {
+    "key": "claims.disposition-action",
+    "screen": "backoffice",
+    "en": "Disposition action",
+    "zh-Hant": "處理方式"
+  },
+  {
+    "key": "claims.clear-hold",
+    "screen": "backoffice",
+    "en": "Clear hold without moving money",
+    "zh-Hant": "清除暫停，不移動款項"
+  },
+  {
+    "key": "claims.mark-paid",
+    "screen": "backoffice",
+    "en": "Mark as paid",
+    "zh-Hant": "標為已付"
+  },
+  {
+    "key": "claims.release-reservation",
+    "screen": "backoffice",
+    "en": "Release reservation and mark as failed",
+    "zh-Hant": "釋放預留款並標為失敗"
+  },
+  {
+    "key": "claims.disposition-reason",
+    "screen": "backoffice",
+    "en": "Disposition reason",
+    "zh-Hant": "處理理由"
+  },
+  {
+    "key": "claims.save-disposition",
+    "screen": "backoffice",
+    "en": "Save disposition",
+    "zh-Hant": "儲存處理結果"
+  },
+  {
+    "key": "claims.disposition-saved",
+    "screen": "backoffice",
+    "en": "Disposition saved",
+    "zh-Hant": "已儲存處理結果"
+  },
+  {
+    "key": "claims.disposition-estimate",
+    "screen": "backoffice",
+    "en": "Estimated disposition amounts",
+    "zh-Hant": "預估處理金額"
+  },
+  {
+    "key": "claims.disposition-amounts",
+    "screen": "backoffice",
+    "en": "Disposition amounts",
+    "zh-Hant": "實際處理金額"
+  },
+  {
+    "key": "claims.budget-amount",
+    "screen": "backoffice",
+    "en": "Budget amount",
+    "zh-Hant": "預算金額"
+  },
+  {
+    "key": "claims.before",
+    "screen": "backoffice",
+    "en": "Before",
+    "zh-Hant": "處理前"
+  },
+  {
+    "key": "claims.after",
+    "screen": "backoffice",
+    "en": "After",
+    "zh-Hant": "處理後"
+  },
+  {
+    "key": "claims.reason-too-long",
+    "screen": "backoffice",
+    "en": "Shorten the reason before saving.",
+    "zh-Hant": "請縮短理由後再儲存。"
   }
 ] as const;
